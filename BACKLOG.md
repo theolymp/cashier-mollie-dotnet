@@ -295,9 +295,10 @@ Found by the security review of Managed dunning; none of it was introduced there
   crash window above, same fix). Review (Sonnet, 2026-11-30): a failed item's pending rows stayed
   in the shared context and failed every later item's save with false failure events
   (pre-existing); now discarded after each failed item, pinned by
-  `AFailedChargeSaveDoesNotFailTheNextItem_Postgres`. **Open:** a charged-but-unrecorded payment
-  has only an Error log, no event; a dedicated one (e.g. `ChargeRecordingFailed`) would let a
-  consumer alert on it. A throwing `OrderProcessed` handler is likewise only logged.
+  `AFailedChargeSaveDoesNotFailTheNextItem_Postgres`. A charged-but-unrecorded payment now
+  dispatches `ChargeRecordingFailed` (2026-11-30, pinned by the same test, and by
+  `AFailureAfterTheChargeIsNotReportedAsAFailedPayment` for the recorded case, which dispatches
+  none). **Open:** a throwing `OrderProcessed` handler is only logged.
 - **Mandate per owner, not per subscription — checked 2026-11-26, intended, no change:** a Mollie
   mandate belongs to the customer, and the library keeps one customer per owner
   (`MollieCustomerId` is copied from the owner onto every subscription). Charging the owner's

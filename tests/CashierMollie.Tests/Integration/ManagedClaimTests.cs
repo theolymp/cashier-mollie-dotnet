@@ -93,6 +93,7 @@ public sealed class ManagedClaimTests
         Assert.Equal(1, await verify.OrderItems.CountAsync(i => i.ProcessedAt == null)); // the next cycle
         Assert.Equal(1, await verify.Orders.CountAsync());
         await _events.DidNotReceiveWithAnyArgs().DispatchAsync(default(OrderPaymentFailed<string>)!, default);
+        await _events.DidNotReceiveWithAnyArgs().DispatchAsync(default(ChargeRecordingFailed<string>)!, default);
     }
 
     [Fact]
@@ -163,6 +164,15 @@ public sealed class ManagedClaimTests
         Assert.Equal(1, await verify.Payments.CountAsync(p => p.MolliePaymentId == "tr_ok"));
         Assert.Equal(1, await verify.OrderItems.CountAsync(i => i.ProcessedAt != null));
         await _events.DidNotReceiveWithAnyArgs().DispatchAsync(default(OrderPaymentFailed<string>)!, default);
+
+        // The first item was charged and not stored: reported once, with Mollie's payment id.
+        var u1Item = await verify.OrderItems.SingleAsync(i => i.OwnerId == "u1");
+        await _events.Received(1).DispatchAsync(Arg.Any<ChargeRecordingFailed<string>>(), Arg.Any<CancellationToken>());
+        await _events.Received(1).DispatchAsync(
+            Arg.Is<ChargeRecordingFailed<string>>(e => e.OrderItemId == u1Item.Id && e.MolliePaymentId == "tr_dup"
+                && e.Amount == 29m && e.Currency == "EUR" && e.OwnerId == "u1" && e.SubscriptionId == u1Item.SubscriptionId),
+            Arg.Any<CancellationToken>());
+        Assert.Null(u1Item.ProcessedAt); // still due
     });
 
     private async Task OnPostgres(Func<Task> scenario)

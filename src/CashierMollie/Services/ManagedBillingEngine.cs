@@ -452,6 +452,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
             // payment: the payment exists, and reporting it as failed would have the consumer
             // chase a customer who paid.
             string? chargedPaymentId = null;
+            decimal chargedAmount = 0;
+            bool recorded = false;
             try
             {
                 decimal gross = item.UnitPrice * item.Quantity;
@@ -568,6 +570,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 }
 
                 chargedPaymentId = molliePayment.Id;
+                chargedAmount = net;
 
                 // Mark the item as processed
                 item.MolliePaymentId = molliePayment.Id;
@@ -674,6 +677,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                     LogChargeRecordedElsewhere(item.Id);
                     continue;
                 }
+                recorded = true;
 
                 if (discount.Status == CouponDiscountStatus.Applied)
                 {
@@ -699,14 +703,37 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 await _eventDispatcher.DispatchAsync(
                     new OrderProcessed<TKey>(order.Id, item.OwnerId), ct);
             }
+            catch (Exception ex) when (ct.IsCancellationRequested && chargedPaymentId is not null && !recorded)
+            {
+                // Shutdown between the charge and its save: leave a trace, then stop as asked.
+                LogChargedNotRecorded(item.Id, chargedPaymentId, ex);
+                throw;
+            }
             catch (Exception ex) when (!ct.IsCancellationRequested && chargedPaymentId is not null)
             {
-                // Charged at Mollie, not (fully) recorded here. Logged for an operator, no event.
-                // If the charge save failed, the item stays due and the next pass within Mollie's
-                // hour gets this same payment back from the Idempotency-Key; if a later step
-                // failed (order number, an OrderProcessed handler), the charge is recorded.
-                LogChargedNotRecorded(item.Id, chargedPaymentId, ex);
+                // Charged at Mollie. Never OrderPaymentFailed: the payment exists.
                 await DiscardPendingAsync(ct);
+                if (recorded)
+                {
+                    // A later step failed (order number, an OrderProcessed handler); the charge
+                    // itself is stored.
+                    LogStepAfterChargeFailed(item.Id, chargedPaymentId, ex);
+                    continue;
+                }
+
+                // Not stored: the item stays due. The next pass within Mollie's hour gets this
+                // same payment back from the Idempotency-Key; later than that it charges again.
+                LogChargedNotRecorded(item.Id, chargedPaymentId, ex);
+                try
+                {
+                    await _eventDispatcher.DispatchAsync(new ChargeRecordingFailed<TKey>(
+                        item.Id, item.SubscriptionId, chargedPaymentId, chargedAmount, item.Currency,
+                        item.OwnerId), ct);
+                }
+                catch (Exception dispatchEx) when (!ct.IsCancellationRequested)
+                {
+                    LogChargeRecordingFailedDispatchFailed(item.Id, dispatchEx);
+                }
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
@@ -1015,6 +1042,14 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     [LoggerMessage(Level = LogLevel.Error,
         Message = "Order item {OrderItemId} was charged at Mollie as {MolliePaymentId}, but recording it failed")]
     private partial void LogChargedNotRecorded(long orderItemId, string molliePaymentId, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Order item {OrderItemId} was charged as {MolliePaymentId} and recorded, but a later step failed")]
+    private partial void LogStepAfterChargeFailed(long orderItemId, string molliePaymentId, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Order item {OrderItemId}: dispatching ChargeRecordingFailed failed")]
+    private partial void LogChargeRecordingFailedDispatchFailed(long orderItemId, Exception ex);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Skipping order item {OrderItemId}: no valid mandate found")]
     private partial void LogSkippedNoMandate(long orderItemId);

@@ -191,6 +191,26 @@ public record OrderProcessed<TKey>(long OrderId, TKey OwnerId)
     where TKey : IEquatable<TKey>;
 
 /// <summary>
+/// Dispatched by the <c>Managed</c> engine when Mollie accepted a charge for an order item and
+/// storing it locally failed. The payment exists at Mollie (<paramref name="MolliePaymentId"/>),
+/// the order item is still due, and no <see cref="OrderPaymentFailed{TKey}"/> is dispatched for
+/// it. A pass within Mollie's one-hour idempotency window gets the same payment back and records
+/// it; a later pass charges again. Alert an operator on it and reconcile against Mollie.
+/// At least once: a save that fails after the database committed (a dropped connection) also
+/// dispatches it, so check the payment id against your records. Not dispatched when the pass is
+/// cancelled; that case is only logged.
+/// </summary>
+/// <param name="OrderItemId">The order item that was charged.</param>
+/// <param name="SubscriptionId">Its subscription.</param>
+/// <param name="MolliePaymentId">The payment Mollie created.</param>
+/// <param name="Amount">The amount charged (after any coupon discount).</param>
+/// <param name="Currency">ISO 4217 currency of <paramref name="Amount"/>.</param>
+/// <param name="OwnerId">The billable owner.</param>
+public record ChargeRecordingFailed<TKey>(long OrderItemId, long SubscriptionId, string MolliePaymentId,
+    decimal Amount, string Currency, TKey OwnerId)
+    where TKey : IEquatable<TKey>;
+
+/// <summary>
 /// RESERVED — no service dispatches this event; registering a handler has no effect.
 /// Intended meaning: an invoice becomes available for an order.
 /// </summary>
