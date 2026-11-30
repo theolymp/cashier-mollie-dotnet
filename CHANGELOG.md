@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.6.0-beta.9] - 2026-11-30
+
 ### Migration required
 
 - **`cashier_order_items.RowVersion`** (`bigint` on PostgreSQL, not null, default 0). Run
