@@ -23,6 +23,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Managed: a failure after the charge is no longer reported as a failed payment.** When Mollie
+  has accepted a charge and something after it throws (saving it, the order number, a handler of
+  `OrderProcessed`), the engine used to dispatch `OrderPaymentFailed` for a payment that exists.
+  It now logs an Error with the Mollie payment id and dispatches nothing.
 - **Managed: two instances no longer charge the same order item.** Before charging, an instance
   claims the item by saving it with its new `RowVersion` as a concurrency token; the instance
   whose save fails skips the item without calling Mollie. An instance that loads the item only

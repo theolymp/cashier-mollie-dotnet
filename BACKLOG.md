@@ -285,10 +285,19 @@ Found by the security review of Managed dunning; none of it was introduced there
   payment or a 409; one of the two records it. The coupon cycle is consumed after the charge save,
   by the recorder only. Review (Sonnet) Highs fixed: a subscription conflict reloads and reapplies
   the cycle instead of overwriting (pinned, sabotage red); the "detached item re-attached" High
-  was measured not reproducible (sabotage green) and is handled by a reload anyway. **Open
-  (pre-existing):** a database error after Mollie charged (save or lookup) still dispatches
-  `OrderPaymentFailed` for a payment that exists; the item stays due and the next pass within an
-  hour gets the same payment from the key, later than that it charges again.
+  was measured not reproducible (sabotage green) and is handled by a reload anyway.
+- **No false failure after a charge — fixed 2026-11-30 (unreleased):** any exception after Mollie
+  accepted the charge (the save, the order number, a consumer's `OrderProcessed` handler) used to
+  dispatch `OrderPaymentFailed` for a payment that exists. Now it logs an Error with the Mollie
+  payment id and dispatches nothing. Pinned by `ManagedClaimTests.AFailureAfterTheCharge…`
+  (sabotage: red). **Still open:** if the save itself failed the item stays due; the next pass
+  within Mollie's hour gets the same payment from the key, later than that it charges again (the
+  crash window above, same fix). Review (Sonnet, 2026-11-30): a failed item's pending rows stayed
+  in the shared context and failed every later item's save with false failure events
+  (pre-existing); now discarded after each failed item, pinned by
+  `AFailedChargeSaveDoesNotFailTheNextItem_Postgres`. **Open:** a charged-but-unrecorded payment
+  has only an Error log, no event; a dedicated one (e.g. `ChargeRecordingFailed`) would let a
+  consumer alert on it. A throwing `OrderProcessed` handler is likewise only logged.
 - **Mandate per owner, not per subscription — checked 2026-11-26, intended, no change:** a Mollie
   mandate belongs to the customer, and the library keeps one customer per owner
   (`MollieCustomerId` is copied from the owner onto every subscription). Charging the owner's

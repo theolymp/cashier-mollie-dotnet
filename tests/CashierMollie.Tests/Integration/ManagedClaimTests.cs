@@ -116,6 +116,55 @@ public sealed class ManagedClaimTests
     [RequiresPostgresFact]
     public Task AStatusSetWhileTheChargeRunsIsKept_Postgres() => OnPostgres(StatusSetDuringCharge);
 
+    // Mollie accepted the charge and something after it throws (here the consumer's handler for
+    // OrderProcessed). The payment exists, so no OrderPaymentFailed is reported for it.
+    [Fact]
+    public async Task AFailureAfterTheChargeIsNotReportedAsAFailedPayment()
+    {
+        await SeedDueAsync();
+        _mollie.CreateRecurringPaymentAsync(default!, default!, default, default!, default!, default!, default, default)
+            .ReturnsForAnyArgs(Payment("tr_a"));
+        _events.DispatchAsync(Arg.Any<OrderProcessed<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("handler failed")));
+
+        await using var db = _newContext();
+        await Engine(db).ProcessDueItemsAsync();
+
+        await _events.Received(1).DispatchAsync(Arg.Any<OrderProcessed<string>>(), Arg.Any<CancellationToken>());
+        await AssertChargedOnceAsync(); // includes: no OrderPaymentFailed
+    }
+
+    // The first item's charge save fails for good (its payment id already exists: a unique
+    // violation). The second item is charged and recorded normally, and no failure is reported:
+    // the first was charged, the second's save must not carry the first's pending rows.
+    [RequiresPostgresFact]
+    public Task AFailedChargeSaveDoesNotFailTheNextItem_Postgres() => OnPostgres(async () =>
+    {
+        await SeedDueAsync("u1");
+        await SeedDueAsync("u2");
+        await using (var db = _newContext())
+        {
+            var sub2 = await db.Subscriptions.SingleAsync(s => s.OwnerId == "u2");
+            db.Payments.Add(new Payment<string>
+            {
+                OwnerId = "u2", SubscriptionId = sub2.Id, MolliePaymentId = "tr_dup",
+                Status = "paid", Amount = 1m, Currency = "EUR",
+            });
+            await db.SaveChangesAsync();
+        }
+        _mollie.CreateRecurringPaymentAsync("cst_u1", default!, default, default!, default!, default!, default, default)
+            .ReturnsForAnyArgs(ci => Payment((string)ci[0] == "cst_u1" ? "tr_dup" : "tr_ok"));
+
+        await using var dbA = _newContext();
+        await Engine(dbA).ProcessDueItemsAsync();
+
+        Assert.Equal(2, MollieCalls());
+        await using var verify = _newContext();
+        Assert.Equal(1, await verify.Payments.CountAsync(p => p.MolliePaymentId == "tr_ok"));
+        Assert.Equal(1, await verify.OrderItems.CountAsync(i => i.ProcessedAt != null));
+        await _events.DidNotReceiveWithAnyArgs().DispatchAsync(default(OrderPaymentFailed<string>)!, default);
+    });
+
     private async Task OnPostgres(Func<Task> scenario)
     {
         await using var pg = await PostgresTestServer.CreateAsync<string>();
