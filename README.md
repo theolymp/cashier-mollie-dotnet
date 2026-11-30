@@ -86,7 +86,7 @@ CashierMollie provides a fluent, expressive API for managing [Mollie](https://ww
 - **Chargeback detection** -- automatic tracking and events for chargebacks
 - **Invoice interface** -- `IInvoiceGenerator<TKey>` is declared and registered, but **nothing in this library calls it**; implementing it currently has no effect
 - **Webhook handling** -- opt-in middleware for automatic processing of Mollie payment notifications
-- **Event system** -- 28 domain events via pluggable `ICashierEventDispatcher`
+- **Event system** -- 29 domain events via pluggable `ICashierEventDispatcher`
 - **EF Core integration** -- 7 entities across 7 tables with a single `ModelBuilder` extension
 - **Generic owner key** -- supports `string`, `int`, `Guid`, or any `IEquatable<TKey>` type for your user model
 - **Dependency injection** -- first-class ASP.NET Core DI support with a single `AddCashierMollie<TKey>()` call
@@ -883,6 +883,7 @@ the webhook found no local row for it.
 | `ChargebackReceived<TKey>` | A chargeback was received |
 | `OrderCreated<TKey>` | A new order was created |
 | `OrderProcessed<TKey>` | Dispatched when the `Managed` engine has billed an order item and written the order header for it. Carries the order id. Never dispatched before 0.5.0, because nothing created an order header outside one-off charges. |
+| `ChargeRecordingFailed<TKey>` | `Managed` engine: Mollie accepted a charge for an order item, but storing it locally failed. Carries the order item, subscription, Mollie payment id, amount and currency. The item stays due and no `OrderPaymentFailed` is dispatched; alert an operator and reconcile against Mollie. |
 | `OrderInvoiceAvailable<TKey>` | ⚠️ **Never dispatched in this version.** Declared and unit-tested, but no code path raises it. Do not build on it. |
 | `BalanceTurnedStale<TKey>` | ⚠️ **Never dispatched in this version.** Declared and unit-tested, but no code path raises it. Do not build on it. |
 

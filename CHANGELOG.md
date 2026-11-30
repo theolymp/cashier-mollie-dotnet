@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **`ChargeRecordingFailed<TKey>`** (`Managed` engine): dispatched when Mollie accepted a charge
+  for an order item and storing it locally failed. Carries the order item, subscription, Mollie
+  payment id, amount and currency. Before, this case had only an Error log. A failure after the
+  charge was stored (order number, an `OrderProcessed` handler) dispatches nothing and is logged.
+  A throwing handler of this event is logged, not rethrown.
+
 ## [0.6.0-beta.9] - 2026-11-30
 
 ### Migration required
