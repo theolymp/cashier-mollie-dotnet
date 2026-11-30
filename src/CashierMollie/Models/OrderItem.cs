@@ -8,7 +8,7 @@ namespace CashierMollie.Models;
 /// Mapped to the "cashier_order_items" table.
 /// </summary>
 /// <typeparam name="TKey">The type of the owner's primary key.</typeparam>
-public class OrderItem<TKey> : IHasTimestamps where TKey : IEquatable<TKey>
+public class OrderItem<TKey> : IHasTimestamps, IHasConcurrencyToken where TKey : IEquatable<TKey>
 {
     /// <summary>Auto-increment primary key.</summary>
     [Key]
@@ -80,6 +80,14 @@ public class OrderItem<TKey> : IHasTimestamps where TKey : IEquatable<TKey>
     /// <summary>Status of the associated Mollie payment.</summary>
     [MaxLength(50)]
     public string? MolliePaymentStatus { get; set; }
+
+    /// <summary>
+    /// Optimistic concurrency token, incremented on each update (0.6.0). The Managed engine saves
+    /// the item before it charges it, so of two instances that loaded the same item only one gets
+    /// to call Mollie. Added as a column with default 0; existing rows need no rewrite.
+    /// </summary>
+    [ConcurrencyCheck]
+    public uint RowVersion { get; set; }
 
     /// <summary>When this item was processed.</summary>
     public DateTimeOffset? ProcessedAt { get; set; }

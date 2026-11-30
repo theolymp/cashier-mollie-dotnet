@@ -504,12 +504,23 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 // pass after a crash between this call and the save. It is derived from the item, so
                 // every attempt for it sends the same key; the creation time keeps two databases
                 // that share an API key (a test key used by several stages) from colliding on an id.
-                // What is charged is part of it too: a charge that changed (another amount or
-                // mandate) must not be answered with the earlier payment and recorded as this one.
+                // What is charged is part of it too: a charge that changed (another price, quantity
+                // or mandate) must not be answered with the earlier payment and recorded as this
+                // one. The gross, not the net: the coupon state changes when another instance
+                // consumes it, and two instances charging the same item must send the same key.
+                // The claim: the item is saved before it is charged, and its RowVersion makes that
+                // save fail for every instance but the first that loaded the same version. The
+                // others stop here, without a call to Mollie.
+                if (!await TryClaimAsync(item, ct))
+                {
+                    LogItemClaimedElsewhere(item.Id);
+                    continue;
+                }
+
                 PaymentResponse molliePayment;
                 try
                 {
-                    using (MollieIdempotency.Use(IdempotencyKey(item, customerId, mandateId, net)))
+                    using (MollieIdempotency.Use(IdempotencyKey(item, customerId, mandateId, gross)))
                     {
                         try
                         {
@@ -543,14 +554,13 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                     await RecordRefusedChargeAsync(item, subscription, net, now, ct);
                     continue;
                 }
-
-                if (discount.Status == CouponDiscountStatus.Applied)
+                catch (Exception ex) when (!ct.IsCancellationRequested && IsInFlight(ex))
                 {
-                    LogCouponApplied(discount.Code!, gross, net, item.Id);
-
-                    // Only after the charge succeeded: consuming first would spend a billing cycle
-                    // of the coupon on a payment that threw.
-                    await _coupons.ConsumeRedemptionAsync(item.OwnerId, subscription.Name, ct);
+                    // Another request with this item's key is still running at Mollie: an instance
+                    // that claimed the item after this one loaded it. That request records the
+                    // charge; this one is not a failure and reports none.
+                    LogChargeInFlight(item.Id);
+                    continue;
                 }
 
                 // Mark the item as processed
@@ -564,15 +574,18 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 // standing on an item that got no discount.
                 item.Discount = discount.Amount;
 
-                // Update the subscription's cycle start
-                subscription.CycleStartedAt = now;
-
-                // Apply pending plan swap if one exists
-                if (!string.IsNullOrEmpty(subscription.NextPlan))
+                // The cycle start and a pending plan swap. A function, so a save that conflicts on
+                // the subscription can apply them again to what is stored then.
+                void ApplyCycle()
                 {
-                    subscription.Plan = subscription.NextPlan;
-                    subscription.NextPlan = null;
+                    subscription.CycleStartedAt = now;
+                    if (!string.IsNullOrEmpty(subscription.NextPlan))
+                    {
+                        subscription.Plan = subscription.NextPlan;
+                        subscription.NextPlan = null;
+                    }
                 }
+                ApplyCycle();
 
                 // Schedule the next OrderItem for the next billing cycle
                 var nextItem = new OrderItem<TKey>
@@ -595,7 +608,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 // debit returned, a card declined) makes the subscription past_due and the amount
                 // payable through PayOutstandingAsync, as on MollieNative. Without the row the
                 // webhook ignored every Managed charge. Tax is 0 for the same reason as on the order.
-                _db.Payments.Add(new Payment<TKey>
+                var payment = new Payment<TKey>
                 {
                     OwnerId = item.OwnerId,
                     SubscriptionId = subscription.Id,
@@ -606,7 +619,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                     Currency = item.Currency,
                     AmountNet = net,
                     TaxRatePercent = 0m,
-                });
+                };
+                _db.Payments.Add(payment);
 
                 // The order header for what was just billed. Until now the library's only
                 // `new Order<TKey>` was in ChargeBuilder, so the Managed engine created order
@@ -649,7 +663,28 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 // order has no Id until it is inserted.
                 item.Order = order;
 
-                await _db.SaveChangesAsync(ct);
+                if (!await SaveChargeAsync(item, subscription, [nextItem, payment, order], ApplyCycle, ct))
+                {
+                    LogChargeRecordedElsewhere(item.Id);
+                    continue;
+                }
+
+                if (discount.Status == CouponDiscountStatus.Applied)
+                {
+                    LogCouponApplied(discount.Code!, gross, net, item.Id);
+
+                    // Only after the charge is recorded: consuming first would spend a cycle of
+                    // the coupon on a payment that threw, or on one another instance recorded.
+                    // A failure here is logged, not reported as a failed payment: the charge stands.
+                    try
+                    {
+                        await _coupons.ConsumeRedemptionAsync(item.OwnerId, subscription.Name, ct);
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    {
+                        LogCouponConsumeFailed(item.Id, ex);
+                    }
+                }
 
                 // Only now does the order have an Id, which both the number and the event need.
                 AssignOrderNumber(order);
@@ -747,10 +782,10 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     /// <summary>Prefix of the payment id recorded for a charge Mollie refused to create.</summary>
     internal const string RefusedChargePrefix = "refused_";
 
-    internal static string IdempotencyKey(OrderItem<TKey> item, string customerId, string mandateId, decimal net)
+    internal static string IdempotencyKey(OrderItem<TKey> item, string customerId, string mandateId, decimal gross)
     {
         var charge = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"{customerId}|{mandateId}|{item.Currency}|{net:0.00}");
+            $"{customerId}|{mandateId}|{item.Currency}|{gross:0.00}");
         var hash = Convert.ToHexStringLower(
             System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(charge)), 0, 8);
         return string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -773,6 +808,110 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
 
     // Worth repeating at once: the answer was lost or Mollie failed. Not 429 (repeating at once is
     // what it asks you not to do) and not 409 (the first request is still running).
+    private static bool IsInFlight(Exception ex) => ex switch
+    {
+        Mollie.Api.Client.MollieApiException { Details.Status: 409 } => true,
+        Testing.FakeMollieException { Status: 409 } => true,
+        _ => false,
+    };
+
+    /// <summary>Saves the item unchanged but for its RowVersion; false if another instance saved it first.</summary>
+    private async Task<bool> TryClaimAsync(OrderItem<TKey> item, CancellationToken ct)
+    {
+        _db.Entry(item).Property(i => i.UpdatedAt).IsModified = true;
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException ex) when (ex.Entries.All(e => ReferenceEquals(e.Entity, item)))
+        {
+            // Reloaded, so the context holds what the other instance stored. (Detaching it was
+            // also measured harmless: with snapshot tracking an unchanged collection is not
+            // rescanned for it. ManagedClaimTests pins the outcome with two lost claims.)
+            await _db.Entry(item).ReloadAsync(ct);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Saves a charge. A failed save can mean another instance claimed the item after this one did
+    /// (it loaded the item between this claim and this save). If that instance recorded the
+    /// charge, everything pending here is discarded and false returned; both sent the same
+    /// Idempotency-Key, so Mollie holds one payment, and the database reports it either as a
+    /// concurrency conflict or as the unique Mollie payment id. Otherwise a concurrency conflict
+    /// is saved once more: the item with this charge over the other instance's claim, the
+    /// subscription reloaded with <paramref name="reapply"/> applied to what is stored (so a status
+    /// a webhook set in between stays). Any other conflict or error is thrown.
+    /// </summary>
+    private async Task<bool> SaveChargeAsync(OrderItem<TKey> item, Subscription<TKey> subscription,
+        object[] added, Action reapply, CancellationToken ct)
+    {
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+            return true;
+        }
+        catch (DbUpdateException ex)
+        {
+            var stored = await _db.Entry(item).GetDatabaseValuesAsync(ct);
+            if (stored is null || stored.GetValue<DateTimeOffset?>(nameof(OrderItem<TKey>.ProcessedAt)) is not null)
+            {
+                // Only what this charge changed. The references to the new rows go first: a
+                // detached entity still reachable from a tracked one is attached again. Without
+                // change detection: the failed insert can leave generated keys on the new rows,
+                // which detection would read as a key change and throw.
+                var detect = _db.ChangeTracker.AutoDetectChangesEnabled;
+                _db.ChangeTracker.AutoDetectChangesEnabled = false;
+                try
+                {
+                    item.Order = null;
+                    foreach (var entity in added)
+                    {
+                        if (entity is OrderItem<TKey> created)
+                            subscription.OrderItems.Remove(created);
+                        _db.Entry(entity).State = EntityState.Detached;
+                    }
+                    await _db.Entry(item).ReloadAsync(ct);
+                    await _db.Entry(subscription).ReloadAsync(ct);
+                }
+                finally
+                {
+                    _db.ChangeTracker.AutoDetectChangesEnabled = detect;
+                }
+                return false;
+            }
+
+            if (ex is not DbUpdateConcurrencyException)
+                throw;
+            foreach (var entry in ex.Entries)
+            {
+                if (ReferenceEquals(entry.Entity, item))
+                {
+                    var current = await entry.GetDatabaseValuesAsync(ct);
+                    if (current is null)
+                        throw; // the item was deleted under the charge; the pass logs it
+                    entry.OriginalValues.SetValues(current);
+                    entry.Property(nameof(IHasConcurrencyToken.RowVersion)).CurrentValue =
+                        current[nameof(IHasConcurrencyToken.RowVersion)];
+                }
+                else if (ReferenceEquals(entry.Entity, subscription))
+                {
+                    await entry.ReloadAsync(ct);
+                    if (entry.State == EntityState.Detached)
+                        throw; // the subscription was deleted under the charge
+                    reapply();
+                }
+                else
+                {
+                    throw;
+                }
+            }
+            await _db.SaveChangesAsync(ct);
+            return true;
+        }
+    }
+
     private static bool IsTransient(Exception ex) => ex switch
     {
         HttpRequestException or TimeoutException or TaskCanceledException => true,
@@ -780,6 +919,10 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
         Testing.FakeMollieException { Status: >= 500 } => true,
         _ => false,
     };
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Order item {OrderItemId} was charged and recorded, but consuming its coupon cycle failed")]
+    private partial void LogCouponConsumeFailed(long orderItemId, Exception ex);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Skipping order item {OrderItemId}: subscription is null or not active")]
     private partial void LogSkippedInactiveSubscription(long orderItemId);
@@ -805,6 +948,18 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
         Message = "Skipping order item {OrderItemId}: it still has the default price of 0, so "
             + "there is nothing to charge. Set UnitPrice before it falls due")]
     private partial void LogSkippedNotPriced(long orderItemId);
+
+    [LoggerMessage(Level = LogLevel.Information,
+        Message = "Skipping order item {OrderItemId}: another instance claimed it first")]
+    private partial void LogItemClaimedElsewhere(long orderItemId);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Order item {OrderItemId}: a charge with the same idempotency key is still running at Mollie; left to it")]
+    private partial void LogChargeInFlight(long orderItemId);
+
+    [LoggerMessage(Level = LogLevel.Information,
+        Message = "Order item {OrderItemId}: another instance recorded the charge first; nothing saved here")]
+    private partial void LogChargeRecordedElsewhere(long orderItemId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Skipping order item {OrderItemId}: no valid mandate found")]
     private partial void LogSkippedNoMandate(long orderItemId);

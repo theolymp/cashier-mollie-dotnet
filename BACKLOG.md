@@ -277,9 +277,18 @@ Found by the security review of Managed dunning; none of it was introduced there
   first payment, and a lost answer is retried once at once. Still open: a rerun after more than an
   hour (default `ProcessingInterval` is exactly one hour, so a crash plus a slow restart reaches
   it). Closing it fully needs a pending row written before the call, which is a schema question.
-- **No claim on due items:** two instances processing the same item both charge it; with a refusal
-  the second hits the unique index on `refused_<itemId>`, and the failed entities poison the rest
-  of that pass's `SaveChanges`.
+- **No claim on due items — built 2026-11-30 (unreleased):** `cashier_order_items.RowVersion`
+  (additive, default 0) is the claim; the item is saved before the Mollie call, and the instance
+  whose save conflicts skips it without calling Mollie. Pinned by `Integration/ManagedClaimTests`
+  (InMemory and PostgreSQL; sabotage without the claim: 2 Mollie calls, red). An instance that
+  loads the item after another's claim charges with the same Idempotency-Key and gets the same
+  payment or a 409; one of the two records it. The coupon cycle is consumed after the charge save,
+  by the recorder only. Review (Sonnet) Highs fixed: a subscription conflict reloads and reapplies
+  the cycle instead of overwriting (pinned, sabotage red); the "detached item re-attached" High
+  was measured not reproducible (sabotage green) and is handled by a reload anyway. **Open
+  (pre-existing):** a database error after Mollie charged (save or lookup) still dispatches
+  `OrderPaymentFailed` for a payment that exists; the item stays due and the next pass within an
+  hour gets the same payment from the key, later than that it charges again.
 - **Mandate per owner, not per subscription — checked 2026-11-26, intended, no change:** a Mollie
   mandate belongs to the customer, and the library keeps one customer per owner
   (`MollieCustomerId` is copied from the owner onto every subscription). Charging the owner's

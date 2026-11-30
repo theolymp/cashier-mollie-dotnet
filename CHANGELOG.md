@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Migration required
+
+- **`cashier_order_items.RowVersion`** (`bigint` on PostgreSQL, not null, default 0). Run
+  `dotnet ef migrations add` against your context and apply it; existing rows get 0 and are not
+  rewritten. Without the column every Managed billing pass fails on the first item.
+
 ### Added
 
 - **Dunning follows a registered `TimeProvider`.** Register your own (`FakeTimeProvider` in tests)
@@ -17,6 +23,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Managed: two instances no longer charge the same order item.** Before charging, an instance
+  claims the item by saving it with its new `RowVersion` as a concurrency token; the instance
+  whose save fails skips the item without calling Mollie. An instance that loads the item only
+  after another one claimed it sends the same `Idempotency-Key`, so Mollie returns the same
+  payment (or 409 while the first request runs), and only one of the two records it. The key
+  now covers the gross amount instead of the net, so a coupon consumed in between does not
+  change it. A coupon cycle is consumed only after the charge is recorded, by the instance that
+  recorded it; a failure there is logged and no longer reported as a failed payment. A status a
+  webhook stores while a charge runs is kept: the charge's own save reloads the subscription
+  instead of writing its older copy back.
 - **Managed: a charge is no longer made twice when its answer is lost.** Each recurring charge is
   sent with a Mollie `Idempotency-Key` derived from its order item, so a repeat within Mollie's
   one-hour window returns the first payment instead of creating a second one. That covers a
