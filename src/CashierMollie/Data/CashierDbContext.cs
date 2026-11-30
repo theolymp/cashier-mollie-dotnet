@@ -99,6 +99,7 @@ public static class CashierModelBuilderExtensions
             entity.HasIndex(e => e.OwnerId);
             entity.HasIndex(e => e.MolliePaymentId);
             entity.HasIndex(e => e.ProcessAt);
+            entity.Property(e => e.RowVersion).IsConcurrencyToken();
         });
 
         modelBuilder.Entity<Payment<TKey>>(entity =>

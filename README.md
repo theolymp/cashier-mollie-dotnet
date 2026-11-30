@@ -989,6 +989,7 @@ unchanged. One `dotnet ef migrations add` against your context picks up:
 |---|---|
 | `cashier_subscriptions` | `PriceNet`, `TaxRatePercent` (`decimal(18,4)` null), `Description` (`varchar(255)` null), `CycleValueNet` (`decimal(18,4)` null), `ReplacedBySubscriptionId` (`bigint` null), `CycleAnchorDay` (`int` null, from 0.6.0-beta.4), `PastDueSince` (`datetimeoffset` null), `DunningRemindersSent` (`int`, default 0) (both unreleased, after 0.6.0-beta.6) |
 | `cashier_payments` | `AmountNet`, `TaxRatePercent` (`decimal(18,4)` null), `CreditNet` (`decimal(18,4)`, default 0), `SettlesPaymentId` (`bigint` null, indexed) |
+| `cashier_order_items` | `RowVersion` (`bigint` on PostgreSQL, default 0; unreleased, after 0.6.0-beta.8). The Managed engine claims an item through it before charging, so several instances can run the billing pass; without the column the pass fails |
 
 `past_due` is a new value of `cashier_subscriptions.Status`; if you filter on status yourself, decide
 what it means for you.
