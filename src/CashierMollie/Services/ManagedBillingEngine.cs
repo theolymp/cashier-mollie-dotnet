@@ -448,6 +448,10 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 continue;
             }
 
+            // Set once Mollie has accepted the charge. A failure after that point is not a failed
+            // payment: the payment exists, and reporting it as failed would have the consumer
+            // chase a customer who paid.
+            string? chargedPaymentId = null;
             try
             {
                 decimal gross = item.UnitPrice * item.Quantity;
@@ -562,6 +566,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                     LogChargeInFlight(item.Id);
                     continue;
                 }
+
+                chargedPaymentId = molliePayment.Id;
 
                 // Mark the item as processed
                 item.MolliePaymentId = molliePayment.Id;
@@ -693,11 +699,21 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 await _eventDispatcher.DispatchAsync(
                     new OrderProcessed<TKey>(order.Id, item.OwnerId), ct);
             }
+            catch (Exception ex) when (!ct.IsCancellationRequested && chargedPaymentId is not null)
+            {
+                // Charged at Mollie, not (fully) recorded here. Logged for an operator, no event.
+                // If the charge save failed, the item stays due and the next pass within Mollie's
+                // hour gets this same payment back from the Idempotency-Key; if a later step
+                // failed (order number, an OrderProcessed handler), the charge is recorded.
+                LogChargedNotRecorded(item.Id, chargedPaymentId, ex);
+                await DiscardPendingAsync(ct);
+            }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 // Log and continue — don't let one failed item prevent processing of others.
                 // The unprocessed item will be retried on the next cycle.
                 LogOrderItemProcessingFailed(item.Id, ex);
+                await DiscardPendingAsync(ct);
                 await _eventDispatcher.DispatchAsync(
                     new OrderPaymentFailed<TKey>(
                         new Payment<TKey>
@@ -960,6 +976,45 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     [LoggerMessage(Level = LogLevel.Information,
         Message = "Order item {OrderItemId}: another instance recorded the charge first; nothing saved here")]
     private partial void LogChargeRecordedElsewhere(long orderItemId);
+
+    /// <summary>
+    /// After a failed item: drops what its save left pending in the shared context, so the next
+    /// item's save does not write it again (and fail with it, reporting a failure for an item that
+    /// was never charged). New rows are detached, changed ones reloaded, or reset if the database
+    /// cannot be read either.
+    /// </summary>
+    private async Task DiscardPendingAsync(CancellationToken ct)
+    {
+        var pending = _db.ChangeTracker.Entries()
+            .Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            .ToList();
+        var detect = _db.ChangeTracker.AutoDetectChangesEnabled;
+        _db.ChangeTracker.AutoDetectChangesEnabled = false;
+        try
+        {
+            foreach (var entry in pending.Where(e => e.State == EntityState.Added))
+                entry.State = EntityState.Detached;
+            foreach (var entry in pending.Where(e => e.State != EntityState.Detached))
+            {
+                try
+                {
+                    await entry.ReloadAsync(ct);
+                }
+                catch (Exception) when (!ct.IsCancellationRequested)
+                {
+                    entry.State = EntityState.Unchanged;
+                }
+            }
+        }
+        finally
+        {
+            _db.ChangeTracker.AutoDetectChangesEnabled = detect;
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Order item {OrderItemId} was charged at Mollie as {MolliePaymentId}, but recording it failed")]
+    private partial void LogChargedNotRecorded(long orderItemId, string molliePaymentId, Exception ex);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Skipping order item {OrderItemId}: no valid mandate found")]
     private partial void LogSkippedNoMandate(long orderItemId);
