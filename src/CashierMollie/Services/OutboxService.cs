@@ -1,0 +1,395 @@
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using CashierMollie.Data;
+using CashierMollie.Interfaces;
+using CashierMollie.Models;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace CashierMollie.Services;
+
+/// <summary>
+/// The event outbox (<see cref="OutboxOptions"/>). The webhook records its events here and
+/// dispatches them once they are stored; <see cref="ProcessAsync"/> dispatches again what failed.
+/// Run by <see cref="OutboxBackgroundService{TKey}"/>; public so a consumer with its own scheduler
+/// can call <see cref="ProcessAsync"/> instead.
+/// </summary>
+/// <remarks>
+/// Delivery is at least once. An event is marked dispatched only after its handler returned, so a
+/// process that dies in between dispatches it again. The same event recorded twice (same
+/// <see cref="OutboxEvent.DedupKey"/>) is stored and dispatched once. Several instances can run
+/// <see cref="ProcessAsync"/> at once: each row is claimed by saving it first (its
+/// <c>RowVersion</c> is a concurrency token), and only the instance whose save went through
+/// dispatches it.
+/// </remarks>
+public partial class OutboxService<TKey> where TKey : IEquatable<TKey>
+{
+    /// <summary>How long an instance holds a row it is dispatching before another may take it.</summary>
+    internal static readonly TimeSpan Lease = TimeSpan.FromMinutes(5);
+
+    private const int BatchSize = 100;
+    private const int MaxErrorLength = 2000;
+
+    private static readonly MethodInfo DispatchMethod =
+        typeof(ICashierEventDispatcher).GetMethod(nameof(ICashierEventDispatcher.DispatchAsync))!;
+
+    // Navigations are left out: they form cycles (order item -> subscription -> order items) and
+    // are not part of what an event carries. An event's own entity properties are kept.
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { DropNavigations } },
+    };
+
+    private readonly CashierDbContext<TKey> _db;
+    private readonly ICashierEventDispatcher _eventDispatcher;
+    private readonly OutboxOptions _options;
+    private readonly ILogger _logger;
+    private readonly TimeProvider _time;
+    private readonly List<Recorded> _recorded = [];
+    private bool _storeUnavailable;
+
+    /// <summary>An event of this call. <c>Row</c> is null when it is not stored (outbox off, or no table).</summary>
+    private sealed class Recorded(OutboxEvent? row, object @event, bool withStateSave)
+    {
+        public OutboxEvent? Row { get; set; } = row;
+        public object Event { get; } = @event;
+
+        /// <summary>Recorded right before the save of the state it reports, and stored by that save.</summary>
+        public bool WithStateSave { get; } = withStateSave;
+    }
+
+    /// <summary>Initializes a new instance of <see cref="OutboxService{TKey}"/>.</summary>
+    public OutboxService(CashierDbContext<TKey> db, ICashierEventDispatcher eventDispatcher,
+        IOptions<CashierMollieOptions> options, ILogger<OutboxService<TKey>> logger, TimeProvider time)
+        : this(db, eventDispatcher, options.Value.Outbox, logger, time)
+    {
+    }
+
+    internal OutboxService(CashierDbContext<TKey> db, ICashierEventDispatcher eventDispatcher,
+        OutboxOptions options, ILogger logger, TimeProvider time)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(time);
+        _db = db;
+        _eventDispatcher = eventDispatcher;
+        _options = options;
+        _logger = logger;
+        _time = time;
+    }
+
+    /// <summary>
+    /// Records an event. Stored with the next <c>SaveChanges</c> on the context, so a caller that
+    /// records before saving its own change stores both at once. Nothing is recorded when an event
+    /// with the same <paramref name="dedupKey"/> is already stored. With the outbox off the event is
+    /// only kept for <see cref="DispatchRecordedAsync"/>. <paramref name="withStateSave"/> says the
+    /// caller saves the state this event reports right after: if that save fails, the event is dropped.
+    /// </summary>
+    internal async Task RecordAsync<TEvent>(TEvent @event, string dedupKey, CancellationToken ct,
+        bool withStateSave = false)
+        where TEvent : notnull
+    {
+        if (!_options.Enabled || _storeUnavailable)
+        {
+            _recorded.Add(new Recorded(null, @event, withStateSave));
+            return;
+        }
+
+        bool stored;
+        try
+        {
+            stored = await _db.OutboxEvents.AnyAsync(e => e.DedupKey == dedupKey, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Most likely the table is missing (not migrated yet). Fall back to dispatching this
+            // call's events directly, as without the outbox, instead of failing after the state
+            // was saved: a retry from Mollie would find nothing new and the events would be lost.
+            LogStoreUnavailable(_logger, ex);
+            _storeUnavailable = true;
+            foreach (var recorded in _recorded.Where(r => r.Row != null && _db.Entry(r.Row).State == EntityState.Added))
+            {
+                _db.Entry(recorded.Row!).State = EntityState.Detached;
+                recorded.Row = null;
+            }
+
+            _recorded.Add(new Recorded(null, @event, withStateSave));
+            return;
+        }
+
+        if (stored || _recorded.Exists(r => r.Row?.DedupKey == dedupKey))
+        {
+            LogDuplicate(_logger, dedupKey);
+            return;
+        }
+
+        var type = @event.GetType();
+        var row = new OutboxEvent
+        {
+            EventType = (type.IsGenericType ? type.GetGenericTypeDefinition() : type).FullName!,
+            Payload = JsonSerializer.Serialize(@event, type, Json),
+            DedupKey = dedupKey,
+            // Held by this call, which dispatches it right after saving; ProcessAsync takes it
+            // only if this call never gets that far.
+            LockedUntil = _time.GetUtcNow() + Lease,
+        };
+        _db.OutboxEvents.Add(row);
+        _recorded.Add(new Recorded(row, @event, withStateSave));
+    }
+
+    /// <summary>
+    /// Saves what was recorded and dispatches it, in the order recorded. A handler that throws is
+    /// logged and its event tried again later; the events after it are dispatched anyway. With the
+    /// outbox off or its table missing, dispatches directly and lets the exception through, as before.
+    /// </summary>
+    internal async Task DispatchRecordedAsync(CancellationToken ct)
+    {
+        var recorded = _recorded.ToList();
+        _recorded.Clear();
+
+        if (!_options.Enabled || _storeUnavailable)
+        {
+            foreach (var r in recorded)
+                await DispatchAsync(r.Event, ct);
+            return;
+        }
+
+        if (recorded.Count == 0)
+            return;
+
+        // Not cancelled with the request: the state these events report is already saved.
+        await _db.SaveChangesAsync(CancellationToken.None);
+        foreach (var r in recorded)
+            await DeliverAsync(r.Row!, r.Event, ct);
+    }
+
+    /// <summary>
+    /// Called when processing threw after events were recorded. Stores those whose state was
+    /// saved, for <see cref="ProcessAsync"/> to dispatch; drops those whose state save failed, and
+    /// discards the call's other unsaved changes. Never throws: the caller rethrows its own exception.
+    /// </summary>
+    internal async Task SaveAfterFailureAsync()
+    {
+        var recorded = _recorded.ToList();
+        _recorded.Clear();
+        if (!_options.Enabled || _storeUnavailable || recorded.Count == 0)
+            return;
+
+        try
+        {
+            foreach (var r in recorded)
+            {
+                var entry = _db.Entry(r.Row!);
+                if (r.WithStateSave && entry.State == EntityState.Added)
+                    entry.State = EntityState.Detached; // its state was not saved
+                else
+                    r.Row!.LockedUntil = null; // due now: this call will not dispatch it
+            }
+
+            DiscardPendingChanges();
+            await _db.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogSaveAfterFailureFailed(_logger, ex);
+        }
+    }
+
+    /// <summary>
+    /// One pass over the events whose dispatch failed or was never finished: each due one is
+    /// claimed, dispatched and marked. Returns how many went through.
+    /// </summary>
+    public async Task<int> ProcessAsync(CancellationToken ct = default)
+    {
+        if (!_options.Enabled)
+            return 0;
+
+        // The due time is compared here, not in SQL: SQLite cannot compare DateTimeOffset. Paged
+        // by id, so rows that are not due yet do not hide the ones behind them.
+        var now = _time.GetUtcNow();
+        int dispatched = 0;
+        long after = 0;
+        List<OutboxEvent> page;
+        do
+        {
+            page = await _db.OutboxEvents
+                .Where(e => e.DispatchedAt == null && e.Attempts < _options.MaxAttempts && e.Id > after)
+                .OrderBy(e => e.Id)
+                .Take(BatchSize)
+                .ToListAsync(ct);
+            if (page.Count > 0)
+                after = page[^1].Id;
+            dispatched += await ProcessPageAsync(page, now, ct);
+        }
+        while (page.Count == BatchSize);
+
+        return dispatched;
+    }
+
+    private async Task<int> ProcessPageAsync(List<OutboxEvent> page, DateTimeOffset now, CancellationToken ct)
+    {
+        int dispatched = 0;
+        foreach (var row in page.Where(r => r.LockedUntil is not { } until || until <= now))
+        {
+            try
+            {
+                row.LockedUntil = now + Lease;
+                await _db.SaveChangesAsync(ct); // the claim: only one instance gets past this
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                _db.Entry(row).State = EntityState.Detached;
+                continue;
+            }
+
+            object @event;
+            try
+            {
+                @event = Deserialize(row);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Cannot become readable by waiting: give it up now.
+                row.Attempts = _options.MaxAttempts;
+                row.LastError = Shorten(ex);
+                row.LockedUntil = null;
+                await SaveBookkeepingAsync(row);
+                LogGivenUp(_logger, row.Id, row.EventType, row.Attempts, ex);
+                continue;
+            }
+
+            if (await DeliverAsync(row, @event, ct))
+                dispatched++;
+        }
+
+        return dispatched;
+    }
+
+    private async Task<bool> DeliverAsync(OutboxEvent row, object @event, CancellationToken ct)
+    {
+        try
+        {
+            await DispatchAsync(@event, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // What the failed handler left unsaved on the shared context is not committed with
+            // the bookkeeping, and cannot make that save fail.
+            DiscardPendingChanges();
+            row.Attempts++;
+            row.LastError = Shorten(ex);
+            row.LockedUntil = _time.GetUtcNow() + Backoff(row.Attempts);
+            await SaveBookkeepingAsync(row);
+            if (row.Attempts >= _options.MaxAttempts)
+                LogGivenUp(_logger, row.Id, row.EventType, row.Attempts, ex);
+            else
+                LogDispatchFailed(_logger, row.Id, row.EventType, row.Attempts, ex);
+            return false;
+        }
+
+        row.DispatchedAt = _time.GetUtcNow();
+        row.LockedUntil = null;
+        return await SaveBookkeepingAsync(row);
+    }
+
+    /// <summary>
+    /// Saves a row's delivery state. Not cancelled with the caller, and never throws: a row whose
+    /// state cannot be saved (another instance took it over after its lease, or the save failed)
+    /// is dispatched again later, which at-least-once allows.
+    /// </summary>
+    private async Task<bool> SaveBookkeepingAsync(OutboxEvent row)
+    {
+        try
+        {
+            await _db.SaveChangesAsync(CancellationToken.None);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogBookkeepingFailed(_logger, row.Id, ex);
+            DiscardPendingChanges();
+            _db.Entry(row).State = EntityState.Detached;
+            return false;
+        }
+    }
+
+    private void DiscardPendingChanges()
+    {
+        foreach (var entry in _db.ChangeTracker.Entries()
+                     .Where(e => e.Entity is not OutboxEvent
+                         && e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+                     .ToList())
+        {
+            entry.State = EntityState.Detached;
+        }
+    }
+
+    private Task DispatchAsync(object @event, CancellationToken ct) =>
+        (Task)DispatchMethod.MakeGenericMethod(@event.GetType()).Invoke(_eventDispatcher, [@event, ct])!;
+
+    /// <summary>One minute, doubling per failed attempt, at most one hour.</summary>
+    internal static TimeSpan Backoff(int attempts) =>
+        TimeSpan.FromMinutes(Math.Min(60, Math.Pow(2, Math.Clamp(attempts - 1, 0, 6))));
+
+    private static object Deserialize(OutboxEvent row)
+    {
+        // Only event types of this library: the type name comes from a table, not from code.
+        const string eventNamespace = "CashierMollie.Events.";
+        var type = row.EventType.StartsWith(eventNamespace, StringComparison.Ordinal)
+            ? typeof(OutboxService<>).Assembly.GetType(row.EventType, throwOnError: false)
+            : null;
+        // Exactly the stored name: no closed generic or assembly-qualified name sneaks past the prefix.
+        if (type == null || type.FullName != row.EventType)
+            throw new InvalidOperationException($"Unknown event type '{row.EventType}'.");
+        if (type.IsGenericTypeDefinition)
+            type = type.MakeGenericType(typeof(TKey));
+
+        return JsonSerializer.Deserialize(row.Payload, type, Json)
+            ?? throw new InvalidOperationException("The payload is null.");
+    }
+
+    private static void DropNavigations(JsonTypeInfo info)
+    {
+        if (info.Kind != JsonTypeInfoKind.Object || info.Type.Namespace != typeof(OutboxEvent).Namespace)
+            return;
+
+        for (int i = info.Properties.Count - 1; i >= 0; i--)
+        {
+            var property = info.Properties[i].PropertyType;
+            bool isEntity = property.IsClass && property.Namespace == typeof(OutboxEvent).Namespace;
+            bool isCollection = property.IsGenericType
+                && property.GetGenericArguments().Any(a => a.Namespace == typeof(OutboxEvent).Namespace);
+            if (isEntity || isCollection)
+                info.Properties.RemoveAt(i);
+        }
+    }
+
+    private static string Shorten(Exception ex)
+    {
+        string text = $"{ex.GetType().FullName}: {ex.Message}";
+        return text.Length <= MaxErrorLength ? text : text[..MaxErrorLength];
+    }
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Event {DedupKey} is already in the outbox; not recorded again")]
+    private static partial void LogDuplicate(ILogger logger, string dedupKey);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "The outbox table cannot be read (not migrated?); this webhook call dispatches its events directly, without retry")]
+    private static partial void LogStoreUnavailable(ILogger logger, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Storing the recorded events after a failed webhook call failed")]
+    private static partial void LogSaveAfterFailureFailed(ILogger logger, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "The delivery state of outbox event {OutboxEventId} could not be saved; it may be dispatched again")]
+    private static partial void LogBookkeepingFailed(ILogger logger, long outboxEventId, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Outbox event {OutboxEventId} ({EventType}) failed on attempt {Attempts}; it is tried again later")]
+    private static partial void LogDispatchFailed(ILogger logger, long outboxEventId, string eventType, int attempts, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Outbox event {OutboxEventId} ({EventType}) was given up after {Attempts} attempts; it stays in cashier_outbox_events")]
+    private static partial void LogGivenUp(ILogger logger, long outboxEventId, string eventType, int attempts, Exception ex);
+}

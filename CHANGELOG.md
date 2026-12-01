@@ -14,12 +14,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   the money was taken back. Status events (`OrderPaymentPaid`, `OrderPaymentFailed`) now fire
   only when the status changed; `ChargebackReceived` is unchanged.
 
-### Documentation
+### Changed
 
-- README, "When a handler throws": on the webhook a throwing handler is not retried, and the
-  events after it in the same call are lost.
+- **A throwing webhook handler no longer loses events.** The webhook records its events in an
+  outbox and dispatches them after saving. A handler that throws is logged; the events after it
+  in the same call are still dispatched, and the failed one is dispatched again later (one
+  minute, doubling, at most one hour, `Outbox:MaxAttempts` tries). The webhook no longer answers
+  500 for a handler exception. The same event recorded twice is dispatched once. Delivery is at
+  least once. `Outbox:Enabled = false` restores the old behaviour.
 
 ### Added
+
+- **Event outbox:** new table `cashier_outbox_events` (**needs a migration**; it only adds the
+  table), entity `OutboxEvent`, `OutboxService<TKey>` (public `ProcessAsync` for a consumer's own
+  scheduler), `OutboxBackgroundService<TKey>` and `CashierMollieOptions.Outbox`
+  (`Enabled`, `CheckInterval`, `MaxAttempts`). Without the table the webhook logs an error and
+  dispatches directly, without retry: migrate first, or set `Outbox:Enabled = false`.
 
 - **`ChargeRecordingFailed<TKey>`** (`Managed` engine): dispatched when Mollie accepted a charge
   for an order item and storing it locally failed. Carries the order item, subscription, Mollie

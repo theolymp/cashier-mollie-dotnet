@@ -108,6 +108,39 @@ public class CashierMollieOptions
     /// by default. Both engines (Managed since 0.6.0-beta.8).
     /// </summary>
     public DunningOptions Dunning { get; set; } = new();
+
+    /// <summary>
+    /// How the webhook hands its events to <see cref="Interfaces.ICashierEventDispatcher"/>: through
+    /// the <c>cashier_outbox_events</c> table (default), so an event whose handler throws is
+    /// dispatched again later. Needs that table; see <see cref="OutboxOptions.Enabled"/>.
+    /// </summary>
+    public OutboxOptions Outbox { get; set; } = new();
+}
+
+/// <summary>
+/// The event outbox of the webhook. Each event is stored in <c>cashier_outbox_events</c> and then
+/// dispatched; a dispatch that throws is logged and tried again by
+/// <see cref="Services.OutboxBackgroundService{TKey}"/>, and the events after it are dispatched
+/// anyway. Delivery is at least once: a handler must tolerate seeing an event twice.
+/// </summary>
+public class OutboxOptions
+{
+    /// <summary>
+    /// On by default. Off, the webhook dispatches as before 0.6.0-beta.10: directly, and an
+    /// exception from a handler ends the call (the middleware answers 500) and loses the events
+    /// after it. Off needs no <c>cashier_outbox_events</c> table.
+    /// </summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>How often failed events are tried again. Default one minute.</summary>
+    public TimeSpan CheckInterval { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// Failed dispatches after which an event is given up (kept in the table, logged as an error).
+    /// The wait between attempts doubles from one minute up to one hour, so the default 25 spans
+    /// about a day.
+    /// </summary>
+    public int MaxAttempts { get; set; } = 25;
 }
 
 /// <summary>

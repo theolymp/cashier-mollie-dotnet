@@ -42,6 +42,7 @@ public class PostgresTranslationTests
         {
             "cashier_subscriptions", "cashier_order_items", "cashier_payments",
             "cashier_orders", "cashier_credits", "cashier_refunds", "cashier_redeemed_coupons",
+            "cashier_outbox_events",
         };
 
         var conn = ctx.Database.GetDbConnection();

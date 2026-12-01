@@ -23,6 +23,11 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
     private readonly CashierMollieOptions _options;
     private readonly ILogger<WebhookService<TKey>> _logger;
     private readonly TimeProvider _time = TimeProvider.System;
+    private OutboxService<TKey>? _outbox;
+
+    // Created on first use: the clock is set after the first constructor has run.
+    private OutboxService<TKey> Outbox =>
+        _outbox ??= new OutboxService<TKey>(_db, _eventDispatcher, _options.Outbox, _logger, _time);
 
     /// <summary>Initializes a new instance of <see cref="WebhookService{TKey}"/>.</summary>
     public WebhookService(
@@ -81,7 +86,28 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
     private partial void LogUnknownPayment(string paymentId);
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Events are recorded in the outbox (<see cref="OutboxOptions"/>) while the payment is
+    /// processed and dispatched at the end. A handler that throws does not end the call: its event
+    /// is tried again later, and the events after it are dispatched. When processing throws, the
+    /// events recorded so far whose state was saved are stored and dispatched later.
+    /// </remarks>
     public async Task HandlePaymentAsync(string molliePaymentId, CancellationToken ct = default)
+    {
+        try
+        {
+            await ProcessPaymentAsync(molliePaymentId, ct);
+        }
+        catch
+        {
+            await Outbox.SaveAfterFailureAsync();
+            throw;
+        }
+
+        await Outbox.DispatchRecordedAsync(ct);
+    }
+
+    private async Task ProcessPaymentAsync(string molliePaymentId, CancellationToken ct)
     {
         // Fetch payment details from Mollie. The webhook is reachable by anyone, so an id Mollie
         // does not know is someone else's guess, not a failure: nothing to do, and nothing for
@@ -185,10 +211,11 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             }
 
             await _db.SaveChangesAsync(ct);
+            // Recorded before the call to Mollie: the subscription is active once saved, and a
+            // failed registration is completed by Mollie's retry, which raises no event.
+            await Outbox.RecordAsync(new SubscriptionCreated<TKey>(subscription, localPayment.OwnerId),
+                $"SubscriptionCreated:{subscription.Id}", ct);
             await EnsureRegisteredAtMollieAsync(localPayment, ct);
-
-            await _eventDispatcher.DispatchAsync(
-                new SubscriptionCreated<TKey>(subscription, localPayment.OwnerId), ct);
         }
         else if (molliePayment.Status == "paid" && subscription != null && !isCyclePayment)
         {
@@ -235,24 +262,25 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         {
             decimal newChargeback = mollieChargebackAmount.Value - localPayment.AmountChargedBack;
             localPayment.AmountChargedBack = mollieChargebackAmount.Value;
+            // Recorded before the save, so the event is stored with the amount it reports.
+            await Outbox.RecordAsync(new ChargebackReceived<TKey>(localPayment, newChargeback,
+                    localPayment.Currency, localPayment.OwnerId),
+                FormattableString.Invariant($"ChargebackReceived:{localPayment.Id}:{mollieChargebackAmount.Value}"), ct,
+                withStateSave: true);
             await _db.SaveChangesAsync(ct);
-
-            await _eventDispatcher.DispatchAsync(
-                new ChargebackReceived<TKey>(localPayment, newChargeback,
-                    localPayment.Currency, localPayment.OwnerId), ct);
         }
 
         // Dispatch payment events, only for a status that changed: a chargeback on a paid payment
         // leaves Mollie's status "paid", and is not a second payment.
         if (statusChanged && molliePayment.Status == "paid")
         {
-            await _eventDispatcher.DispatchAsync(
-                new OrderPaymentPaid<TKey>(localPayment, subscription, localPayment.OwnerId), ct);
+            await Outbox.RecordAsync(new OrderPaymentPaid<TKey>(localPayment, subscription, localPayment.OwnerId),
+                $"OrderPaymentPaid:{localPayment.Id}", ct);
         }
         else if (statusChanged && molliePayment.Status is "failed" or "canceled" or "expired")
         {
-            await _eventDispatcher.DispatchAsync(
-                new OrderPaymentFailed<TKey>(localPayment, subscription, localPayment.OwnerId), ct);
+            await Outbox.RecordAsync(new OrderPaymentFailed<TKey>(localPayment, subscription, localPayment.OwnerId),
+                $"OrderPaymentFailed:{localPayment.Id}:{molliePayment.Status}", ct);
         }
 
         // Dispatch FirstPaymentPaid/Failed for subscriptions that were pending
@@ -260,13 +288,13 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         {
             if (molliePayment.Status == "paid")
             {
-                await _eventDispatcher.DispatchAsync(
-                    new FirstPaymentPaid<TKey>(localPayment, localPayment.OwnerId), ct);
+                await Outbox.RecordAsync(new FirstPaymentPaid<TKey>(localPayment, localPayment.OwnerId),
+                    $"FirstPaymentPaid:{localPayment.Id}", ct);
             }
             else if (molliePayment.Status is "failed" or "canceled" or "expired")
             {
-                await _eventDispatcher.DispatchAsync(
-                    new FirstPaymentFailed<TKey>(localPayment, localPayment.OwnerId), ct);
+                await Outbox.RecordAsync(new FirstPaymentFailed<TKey>(localPayment, localPayment.OwnerId),
+                    $"FirstPaymentFailed:{localPayment.Id}", ct);
             }
         }
     }
@@ -320,21 +348,26 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             subscription.Status = SubscriptionStatus.PastDue;
             subscription.PastDueSince = _time.GetUtcNow();
             subscription.DunningRemindersSent = 0;
-            await _db.SaveChangesAsync(ct);
             bool neverPaid = !await _db.Payments.AnyAsync(
                 p => p.SubscriptionId == subscription.Id && p.Status == "paid", ct);
-            await _eventDispatcher.DispatchAsync(
-                new SubscriptionPastDue<TKey>(subscription, outstanding[^1], subscription.OwnerId) { NeverPaid = neverPaid }, ct);
+            // Recorded before the save: the state change and its event are stored together.
+            await Outbox.RecordAsync(
+                new SubscriptionPastDue<TKey>(subscription, outstanding[^1], subscription.OwnerId) { NeverPaid = neverPaid },
+                $"SubscriptionPastDue:{subscription.Id}:{subscription.PastDueSince.Value.UtcTicks}", ct,
+                withStateSave: true);
+            await _db.SaveChangesAsync(ct);
         }
         else if (outstanding.Count == 0 && subscription.Status == SubscriptionStatus.PastDue)
         {
             // Cancelled while past_due: settling the debt does not bring it back.
+            long? pastDueSince = subscription.PastDueSince?.UtcTicks;
             subscription.Status = subscription.EndsAt.HasValue ? SubscriptionStatus.Cancelled : SubscriptionStatus.Active;
             subscription.PastDueSince = null;
             subscription.DunningRemindersSent = 0;
+            await Outbox.RecordAsync(new SubscriptionPaymentRecovered<TKey>(subscription, payment, subscription.OwnerId),
+                $"SubscriptionPaymentRecovered:{subscription.Id}:{pastDueSince}:{payment.Id}", ct,
+                withStateSave: true);
             await _db.SaveChangesAsync(ct);
-            await _eventDispatcher.DispatchAsync(
-                new SubscriptionPaymentRecovered<TKey>(subscription, payment, subscription.OwnerId), ct);
         }
     }
 
