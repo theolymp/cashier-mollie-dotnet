@@ -6,7 +6,8 @@ namespace CashierMollie.Models;
 /// An event the webhook recorded before handing it to <see cref="Interfaces.ICashierEventDispatcher"/>.
 /// Mapped to the "cashier_outbox_events" table. A row stays until its dispatch went through, so a
 /// handler that throws gets the event again later (<see cref="Services.OutboxService{TKey}"/>)
-/// instead of losing it and every event after it.
+/// instead of losing it and every event after it. Dispatched rows are deleted after
+/// <see cref="OutboxOptions.RetentionDays"/>.
 /// </summary>
 public class OutboxEvent : IHasTimestamps, IHasConcurrencyToken
 {
@@ -28,7 +29,8 @@ public class OutboxEvent : IHasTimestamps, IHasConcurrencyToken
 
     /// <summary>
     /// What makes this event unique, e.g. <c>OrderPaymentPaid:42:paid</c>. Unique in the table: the
-    /// same event recorded a second time is not recorded and not dispatched again.
+    /// same event recorded a second time is not recorded and not dispatched again, as long as its
+    /// row exists (see <see cref="OutboxOptions.RetentionDays"/>).
     /// </summary>
     [Required]
     [MaxLength(200)]

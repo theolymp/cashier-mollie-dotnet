@@ -28,7 +28,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Event outbox:** new table `cashier_outbox_events` (**needs a migration**; it only adds the
   table), entity `OutboxEvent`, `OutboxService<TKey>` (public `ProcessAsync` for a consumer's own
   scheduler), `OutboxBackgroundService<TKey>` and `CashierMollieOptions.Outbox`
-  (`Enabled`, `CheckInterval`, `MaxAttempts`). Without the table the webhook logs an error and
+  (`Enabled`, `CheckInterval`, `MaxAttempts`, `RetentionDays`). Dispatched rows are deleted after
+  `RetentionDays` (default 30); rows not dispatched stay. Without the table the webhook logs an error and
   dispatches directly, without retry: migrate first, or set `Outbox:Enabled = false`.
 
 - **`ChargeRecordingFailed<TKey>`** (`Managed` engine): dispatched when Mollie accepted a charge

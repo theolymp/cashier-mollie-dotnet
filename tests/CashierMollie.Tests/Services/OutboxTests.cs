@@ -362,6 +362,129 @@ public sealed class OutboxTests
             Assert.Equal(1, await Outbox(db).ProcessAsync());
     }
 
+    // --- Retention ---------------------------------------------------------------------------
+
+    private OutboxEvent Row(string key, int? dispatchedDaysAgo, int attempts = 0) => new()
+    {
+        EventType = "t", Payload = "{}", DedupKey = key, Attempts = attempts,
+        DispatchedAt = dispatchedDaysAgo is { } d ? _clock.Now.AddDays(-d) : null,
+        CreatedAt = _clock.Now.AddDays(-(dispatchedDaysAgo ?? 0)),
+    };
+
+    [Fact]
+    public Task OnlyEventsDispatchedLongerAgoThanRetentionAreDeleted_InMemory() => OnlyExpiredAreDeleted();
+
+    [RequiresPostgresFact]
+    public Task OnlyEventsDispatchedLongerAgoThanRetentionAreDeleted_Postgres() => OnPostgres(OnlyExpiredAreDeleted);
+
+    private async Task OnlyExpiredAreDeleted()
+    {
+        await using (var db = _newContext())
+        {
+            db.OutboxEvents.AddRange(
+                Row("old", 31), Row("recent", 29), Row("waiting", null),
+                Row("given-up", null, _options.Outbox.MaxAttempts));
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = _newContext())
+            Assert.Equal(1, await Outbox(db).PurgeAsync());
+        Assert.Equal(["recent", "waiting", "given-up"], (await RowsAsync()).Select(r => r.DedupKey));
+
+        _options.Outbox.RetentionDays = 10;
+        await using (var db = _newContext())
+            Assert.Equal(1, await Outbox(db).PurgeAsync());
+        Assert.Equal(["waiting", "given-up"], (await RowsAsync()).Select(r => r.DedupKey));
+    }
+
+    [Fact]
+    public async Task ExpiredEventsBeyondOnePageAreAllDeleted()
+    {
+        await using (var db = _newContext())
+        {
+            for (int i = 0; i < 1200; i++)
+                db.OutboxEvents.Add(Row("old:" + i, 40));
+            db.OutboxEvents.Add(Row("waiting", null));
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = _newContext())
+            Assert.Equal(1200, await Outbox(db).PurgeAsync());
+        Assert.Equal("waiting", Assert.Single(await RowsAsync()).DedupKey);
+    }
+
+    // Rows are scanned by Id; a full page that ends in a row created after the cut-off stops the
+    // scan. An expired row dispatched late, behind 500 recent ones, waits for a later pass.
+    [Fact]
+    public async Task TheScanStopsAtRowsCreatedAfterTheCutoff()
+    {
+        await using (var db = _newContext())
+        {
+            for (int i = 0; i < 500; i++)
+                db.OutboxEvents.Add(Row("recent:" + i, 1));
+            db.OutboxEvents.Add(Row("old-behind", 40));
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = _newContext())
+            Assert.Equal(0, await Outbox(db).PurgeAsync());
+        Assert.Equal(501, (await RowsAsync()).Count);
+    }
+
+    // Relational only: the page is one transaction, so a conflict rolls back its other deletes.
+    // InMemory reports no conflict for a row already gone, so it cannot show this.
+    [RequiresPostgresFact]
+    public Task ARowChangedByAnotherInstanceDoesNotStopThePurge_Postgres() => OnPostgres(async () =>
+    {
+        await using (var db = _newContext())
+        {
+            for (int i = 0; i < 700; i++)
+                db.OutboxEvents.Add(Row("old:" + i, 40));
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = _newContext())
+        {
+            // Tracked here, then changed by "another instance": its RowVersion no longer matches.
+            var first = await db.OutboxEvents.OrderBy(e => e.Id).FirstAsync();
+            await using (var other = _newContext())
+            {
+                (await other.OutboxEvents.SingleAsync(e => e.Id == first.Id)).LastError = "touched";
+                await other.SaveChangesAsync();
+            }
+
+            Assert.Equal(200, await Outbox(db).PurgeAsync());
+            Assert.DoesNotContain(db.ChangeTracker.Entries<OutboxEvent>(), e => e.State == EntityState.Deleted);
+        }
+
+        Assert.Equal(500, (await RowsAsync()).Count);
+    });
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(36501)]
+    public async Task ARetentionOutOfRangeIsRefused(int days)
+    {
+        _options.Outbox.RetentionDays = days;
+        await using var db = _newContext();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Outbox(db).PurgeAsync());
+    }
+
+    [Fact]
+    public async Task WithoutRetentionNothingIsDeleted()
+    {
+        _options.Outbox.RetentionDays = null;
+        await using (var db = _newContext())
+        {
+            db.OutboxEvents.Add(Row("old", 400));
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = _newContext())
+            Assert.Equal(0, await Outbox(db).PurgeAsync());
+        Assert.Single(await RowsAsync());
+    }
+
     // Measured: this name does not resolve, so the prefix check alone already refuses it. The
     // exact-name check in Deserialize is defence in depth and is not pinned by this test.
     [Fact]

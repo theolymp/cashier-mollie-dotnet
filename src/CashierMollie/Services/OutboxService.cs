@@ -30,6 +30,9 @@ public partial class OutboxService<TKey> where TKey : IEquatable<TKey>
     internal static readonly TimeSpan Lease = TimeSpan.FromMinutes(5);
 
     private const int BatchSize = 100;
+    private const int PurgeBatchSize = 500;
+    private const int MaxPurgePages = 20;
+    private const int MaxRetentionDays = 36500;
     private const int MaxErrorLength = 2000;
 
     private static readonly MethodInfo DispatchMethod =
@@ -227,6 +230,75 @@ public partial class OutboxService<TKey> where TKey : IEquatable<TKey>
         return dispatched;
     }
 
+    /// <summary>
+    /// Deletes events dispatched more than <see cref="OutboxOptions.RetentionDays"/> days ago, at
+    /// most 10,000 per call, oldest first. Events not dispatched stay. Returns how many were deleted.
+    /// </summary>
+    /// <exception cref="InvalidOperationException"><see cref="OutboxOptions.RetentionDays"/> is below 1.</exception>
+    public async Task<int> PurgeAsync(CancellationToken ct = default)
+    {
+        if (!_options.Enabled || _options.RetentionDays is not { } days)
+            return 0;
+        if (days is < 1 or > MaxRetentionDays)
+        {
+            throw new InvalidOperationException(
+                "CashierMollie:Outbox:RetentionDays must be between 1 and 36500, or null to keep dispatched events.");
+        }
+
+        // Compared here, not in SQL: SQLite cannot compare DateTimeOffset. Ids grow with time, so
+        // the scan stops at the first page that reaches rows created after the cut-off.
+        var cutoff = _time.GetUtcNow().AddDays(-days);
+        int deleted = 0;
+        long after = 0;
+        for (int pages = 0; pages < MaxPurgePages; pages++)
+        {
+            var page = await _db.OutboxEvents.AsNoTracking()
+                .Where(e => e.DispatchedAt != null && e.Id > after)
+                .OrderBy(e => e.Id)
+                .Take(PurgeBatchSize)
+                .Select(e => new { e.Id, e.DispatchedAt, e.CreatedAt, e.RowVersion })
+                .ToListAsync(ct);
+            if (page.Count == 0)
+                break;
+            after = page[^1].Id;
+
+            var expired = page.Where(e => e.DispatchedAt <= cutoff).ToList();
+            var removed = new List<OutboxEvent>(expired.Count);
+            foreach (var e in expired)
+            {
+                var row = _db.OutboxEvents.Local.FirstOrDefault(l => l.Id == e.Id)
+                    ?? _db.OutboxEvents.Attach(new OutboxEvent
+                    {
+                        Id = e.Id, RowVersion = e.RowVersion, EventType = "", Payload = "", DedupKey = "",
+                    }).Entity;
+                _db.OutboxEvents.Remove(row);
+                removed.Add(row);
+            }
+
+            try
+            {
+                await _db.SaveChangesAsync(ct);
+                deleted += expired.Count;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Only what this call removed is let go, so a later save on a shared context does
+                // not retry it. A conflict means another instance deleted or claimed a row first:
+                // this page's rest goes on the next pass, the next pages are still tried.
+                foreach (var row in removed)
+                    _db.Entry(row).State = EntityState.Detached;
+                if (ex is not DbUpdateConcurrencyException)
+                    throw;
+                LogPurgeConflict(_logger, ex);
+            }
+
+            if (page.Count < PurgeBatchSize || page[^1].CreatedAt > cutoff)
+                break;
+        }
+
+        return deleted;
+    }
+
     private async Task<int> ProcessPageAsync(List<OutboxEvent> page, DateTimeOffset now, CancellationToken ct)
     {
         int dispatched = 0;
@@ -377,6 +449,9 @@ public partial class OutboxService<TKey> where TKey : IEquatable<TKey>
     [LoggerMessage(Level = LogLevel.Error,
         Message = "The outbox table cannot be read (not migrated?); this webhook call dispatches its events directly, without retry")]
     private static partial void LogStoreUnavailable(ILogger logger, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Outbox purge met a row another instance deleted; it continues next pass")]
+    private static partial void LogPurgeConflict(ILogger logger, Exception ex);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Storing the recorded events after a failed webhook call failed")]
     private static partial void LogSaveAfterFailureFailed(ILogger logger, Exception ex);
