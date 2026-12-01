@@ -141,6 +141,14 @@ public class OutboxOptions
     /// about a day.
     /// </summary>
     public int MaxAttempts { get; set; } = 25;
+
+    /// <summary>
+    /// Days a dispatched event is kept before <see cref="Services.OutboxBackgroundService{TKey}"/>
+    /// deletes it (checked about once an hour). Default 30; 1 to 36500; null keeps dispatched events.
+    /// Events not dispatched (waiting or given up) are never deleted. The same event arriving again
+    /// after its row was deleted is dispatched again.
+    /// </summary>
+    public int? RetentionDays { get; set; } = 30;
 }
 
 /// <summary>

@@ -1188,7 +1188,11 @@ to `false` until you have.
 | `DispatchedAt` | `timestamptz?` | When the dispatch went through (indexed) |
 | `RowVersion` | `bigint` | Concurrency token |
 
-Dispatched rows are kept (they carry the `DedupKey`); delete old ones yourself if the table grows.
+Dispatched rows are deleted `Outbox:RetentionDays` (default 30) days after their dispatch, checked
+about once an hour by the background job (or call `OutboxService.PurgeAsync` from your own
+scheduler). Rows not dispatched, waiting or given up, are never deleted. `null` keeps every row.
+A deleted row no longer guards its `DedupKey`: the same event arriving after that is dispatched
+again, so keep the retention longer than Mollie keeps retrying a webhook.
 `Payload` holds the event's entities (owner id, Mollie payment, mandate and customer ids), so an
 owner's data erasure covers this table too. `LastError` holds the failing exception's type and
 message, which come from your handler.

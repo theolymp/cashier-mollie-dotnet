@@ -310,9 +310,10 @@ Found by the security review of Managed dunning; none of it was introduced there
   change). Original finding:** the webhook saves the state, then dispatches. A throw answers 500, Mollie retries, and
   the retry finds nothing new, so neither the failed event nor the ones after it in that call are
   dispatched (first payment: `SubscriptionCreated`, `OrderPaymentPaid`, `FirstPaymentPaid`).
-  **Still open from it:** rows of dispatched events are kept (no retention job), and only
-  `ChargebackReceived`, `SubscriptionPastDue` and `SubscriptionPaymentRecovered` are stored in the
-  same save as their state change; the others are stored right after it.
+  **Still open from it:** only `ChargebackReceived`, `SubscriptionPastDue` and
+  `SubscriptionPaymentRecovered` are stored in the same save as their state change; the others are
+  stored right after it (a failure later in the call still stores them, a process crash between the
+  saves does not). Retention of dispatched rows: `Outbox:RetentionDays`, default 30.
   **Unmeasured, from the same review:** payment rows created with Mollie's final status already
   stored (immediate mandate charges, e.g. `ChargeBuilder`, both engines) never get
   `OrderPaymentPaid` from their webhook, because the status does not change; whether each site
