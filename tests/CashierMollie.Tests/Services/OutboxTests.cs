@@ -1,0 +1,404 @@
+using CashierMollie.Data;
+using CashierMollie.Events;
+using CashierMollie.Interfaces;
+using CashierMollie.Models;
+using CashierMollie.Services;
+using CashierMollie.Tests.TestHelpers;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Mollie.Api.Models.Payment.Response;
+using NSubstitute;
+
+namespace CashierMollie.Tests.Services;
+
+/// <summary>
+/// The webhook's event outbox: a handler that throws does not lose the events after it, its own
+/// event is dispatched again later, and an event stored twice is dispatched once. Each scenario
+/// runs on InMemory and, where it matters, on PostgreSQL.
+/// </summary>
+public sealed class OutboxTests
+{
+    private readonly SharedDb _shared = new();
+    private Func<CashierDbContext<string>> _newContext;
+    private readonly IMollieClientService _mollie = Substitute.For<IMollieClientService>();
+    private readonly ICashierEventDispatcher _events = Substitute.For<ICashierEventDispatcher>();
+    private readonly CashierMollieOptions _options = new();
+    private readonly TestClock _clock = new(new DateTimeOffset(2030, 1, 1, 12, 0, 0, TimeSpan.Zero));
+
+    public OutboxTests() => _newContext = () => _shared.NewContext();
+
+    private sealed class SharedDb
+    {
+        private readonly string _name = Guid.NewGuid().ToString();
+
+        public CashierDbContext<string> NewContext(params IInterceptor[] interceptors) => new(
+            new DbContextOptionsBuilder<CashierDbContext<string>>().UseInMemoryDatabase(_name)
+                .AddInterceptors(interceptors).Options);
+    }
+
+    /// <summary>Fails every save that would store a chargeback event, i.e. the chargeback's state save.</summary>
+    private sealed class FailChargebackSave : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default) =>
+            eventData.Context!.ChangeTracker.Entries<OutboxEvent>().Any(e => e.State == EntityState.Added
+                && e.Entity.DedupKey.StartsWith("ChargebackReceived", StringComparison.Ordinal))
+                ? throw new DbUpdateException("chargeback save failed")
+                : ValueTask.FromResult(result);
+    }
+
+    private static string FirstPaymentFailedPayload(long paymentId) =>
+        $$"""{"Payment":{"Id":{{paymentId}},"OwnerId":"u1","MolliePaymentId":"tr_first","Status":"failed","Amount":10,"Currency":"EUR"},"OwnerId":"u1"}""";
+
+    private sealed class TestClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private WebhookService<string> Webhook(CashierDbContext<string> db) =>
+        new(db, _mollie, _events, Options.Create(_options), NullLogger<WebhookService<string>>.Instance, _clock);
+
+    private OutboxService<string> Outbox(CashierDbContext<string> db) =>
+        new(db, _events, Options.Create(_options), NullLogger<OutboxService<string>>.Instance, _clock);
+
+    private async Task OnPostgres(Func<Task> scenario)
+    {
+        await using var pg = await PostgresTestServer.CreateAsync<string>();
+        _newContext = pg.NewContext;
+        await scenario();
+    }
+
+    private async Task<(long SubscriptionId, long PaymentId)> SeedFirstPaymentAsync()
+    {
+        await using var db = _newContext();
+        var subscription = new Subscription<string>
+        {
+            OwnerId = "u1", Name = "default", Plan = "pro", Status = SubscriptionStatus.Pending,
+        };
+        db.Subscriptions.Add(subscription);
+        await db.SaveChangesAsync();
+        var payment = new Payment<string>
+        {
+            OwnerId = "u1", MolliePaymentId = "tr_first", Status = "open", Amount = 10m, Currency = "EUR",
+            SubscriptionId = subscription.Id,
+        };
+        db.Payments.Add(payment);
+        await db.SaveChangesAsync();
+
+        var response = Substitute.For<PaymentResponse>();
+        response.Id = "tr_first";
+        response.Status = "paid";
+        _mollie.GetPaymentAsync("tr_first", Arg.Any<CancellationToken>()).Returns(response);
+        return (subscription.Id, payment.Id);
+    }
+
+    private async Task<List<OutboxEvent>> RowsAsync()
+    {
+        await using var db = _newContext();
+        return await db.OutboxEvents.AsNoTracking().OrderBy(e => e.Id).ToListAsync();
+    }
+
+    // --- A handler that throws ---------------------------------------------------------------
+
+    [Fact]
+    public Task AThrowingHandlerLosesNoEvent_InMemory() => AThrowingHandlerLosesNoEvent();
+
+    [RequiresPostgresFact]
+    public Task AThrowingHandlerLosesNoEvent_Postgres() => OnPostgres(AThrowingHandlerLosesNoEvent);
+
+    private async Task AThrowingHandlerLosesNoEvent()
+    {
+        var (subscriptionId, _) = await SeedFirstPaymentAsync();
+        int calls = 0;
+        _events.DispatchAsync(Arg.Any<SubscriptionCreated<string>>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ++calls == 1 ? Task.FromException(new InvalidOperationException("handler down")) : Task.CompletedTask);
+
+        await using (var db = _newContext())
+            await Webhook(db).HandlePaymentAsync("tr_first"); // does not throw
+
+        // The events after the failed one went out in the same call.
+        await _events.Received(1).DispatchAsync(Arg.Any<OrderPaymentPaid<string>>(), Arg.Any<CancellationToken>());
+        await _events.Received(1).DispatchAsync(Arg.Any<FirstPaymentPaid<string>>(), Arg.Any<CancellationToken>());
+        var failed = Assert.Single(await RowsAsync(), r => r.DispatchedAt == null);
+        Assert.Equal("SubscriptionCreated:" + subscriptionId, failed.DedupKey);
+        Assert.Equal(1, failed.Attempts);
+        Assert.Contains("handler down", failed.LastError);
+
+        // Not before its wait is over.
+        await using (var db = _newContext())
+            Assert.Equal(0, await Outbox(db).ProcessAsync());
+
+        _clock.Now += TimeSpan.FromMinutes(2);
+        await using (var db = _newContext())
+            Assert.Equal(1, await Outbox(db).ProcessAsync());
+
+        // Both dispatches carry the event as it was: the activated subscription.
+        await _events.Received(2).DispatchAsync(
+            Arg.Is<SubscriptionCreated<string>>(e => e.Subscription.Id == subscriptionId && e.OwnerId == "u1"
+                && e.Subscription.Status == SubscriptionStatus.Active),
+            Arg.Any<CancellationToken>());
+        Assert.Equal(2, calls);
+        Assert.All(await RowsAsync(), r => Assert.NotNull(r.DispatchedAt));
+
+        // Dispatched means done: a later pass sends nothing.
+        _clock.Now += TimeSpan.FromHours(2);
+        await using (var db = _newContext())
+            Assert.Equal(0, await Outbox(db).ProcessAsync());
+        Assert.Equal(2, calls);
+    }
+
+    // --- The same event twice ----------------------------------------------------------------
+
+    [Fact]
+    public Task AnEventAlreadyInTheOutboxIsNotDispatchedAgain_InMemory() => AnEventAlreadyInTheOutbox();
+
+    [RequiresPostgresFact]
+    public Task AnEventAlreadyInTheOutboxIsNotDispatchedAgain_Postgres() => OnPostgres(AnEventAlreadyInTheOutbox);
+
+    private async Task AnEventAlreadyInTheOutbox()
+    {
+        var (_, paymentId) = await SeedFirstPaymentAsync();
+        await using (var db = _newContext())
+        {
+            // Recorded by another webhook call for the same payment that got there first.
+            db.OutboxEvents.Add(new OutboxEvent
+            {
+                EventType = typeof(OrderPaymentPaid<>).FullName!, Payload = "{}",
+                DedupKey = "OrderPaymentPaid:" + paymentId, DispatchedAt = _clock.Now,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = _newContext())
+            await Webhook(db).HandlePaymentAsync("tr_first");
+
+        await _events.DidNotReceive().DispatchAsync(Arg.Any<OrderPaymentPaid<string>>(), Arg.Any<CancellationToken>());
+        await _events.Received(1).DispatchAsync(Arg.Any<FirstPaymentPaid<string>>(), Arg.Any<CancellationToken>());
+        Assert.Single(await RowsAsync(), r => r.DedupKey == "OrderPaymentPaid:" + paymentId);
+    }
+
+    [RequiresPostgresFact]
+    public Task TheTableRefusesASecondRowWithTheSameKey_Postgres() => OnPostgres(async () =>
+    {
+        await using var db = _newContext();
+        db.OutboxEvents.Add(new OutboxEvent { EventType = "t", Payload = "{}", DedupKey = "k" });
+        db.OutboxEvents.Add(new OutboxEvent { EventType = "t", Payload = "{}", DedupKey = "k" });
+        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+    });
+
+    [Fact]
+    public Task TwoInstancesDispatchAFailedEventOnce_InMemory() => TwoInstances();
+
+    [RequiresPostgresFact]
+    public Task TwoInstancesDispatchAFailedEventOnce_Postgres() => OnPostgres(TwoInstances);
+
+    private async Task TwoInstances()
+    {
+        var (_, paymentId) = await SeedFirstPaymentAsync();
+        await using (var db = _newContext())
+        {
+            db.OutboxEvents.Add(new OutboxEvent
+            {
+                EventType = typeof(FirstPaymentFailed<>).FullName!,
+                Payload = FirstPaymentFailedPayload(paymentId),
+                DedupKey = "FirstPaymentFailed:" + paymentId, Attempts = 1,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // Instance B runs its pass while A is still inside the handler.
+        int second = -1;
+        _events.DispatchAsync(Arg.Any<FirstPaymentFailed<string>>(), Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                if (second >= 0)
+                    return;
+                second = 0;
+                await using var dbB = _newContext();
+                second = await Outbox(dbB).ProcessAsync();
+            });
+
+        await using (var dbA = _newContext())
+            Assert.Equal(1, await Outbox(dbA).ProcessAsync());
+
+        Assert.Equal(0, second);
+        await _events.Received(1).DispatchAsync(
+            Arg.Is<FirstPaymentFailed<string>>(e => e.Payment.Id == paymentId && e.Payment.Status == "failed"),
+            Arg.Any<CancellationToken>());
+    }
+
+    // --- Giving up, and the switch -------------------------------------------------------------
+
+    [Fact]
+    public async Task AnEventIsGivenUpAfterMaxAttempts()
+    {
+        _options.Outbox.MaxAttempts = 2;
+        await SeedFirstPaymentAsync();
+        _events.DispatchAsync(Arg.Any<FirstPaymentPaid<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("always")));
+
+        await using (var db = _newContext())
+            await Webhook(db).HandlePaymentAsync("tr_first");
+        _clock.Now += TimeSpan.FromMinutes(2);
+        await using (var db = _newContext())
+            Assert.Equal(0, await Outbox(db).ProcessAsync());
+        _clock.Now += TimeSpan.FromDays(1);
+        await using (var db = _newContext())
+            Assert.Equal(0, await Outbox(db).ProcessAsync());
+
+        await _events.Received(2).DispatchAsync(Arg.Any<FirstPaymentPaid<string>>(), Arg.Any<CancellationToken>());
+        var row = Assert.Single(await RowsAsync(), r => r.DispatchedAt == null);
+        Assert.Equal(2, row.Attempts);
+    }
+
+    [Fact]
+    public async Task AnUnknownEventTypeIsGivenUpWithoutDispatch()
+    {
+        await using (var db = _newContext())
+        {
+            db.OutboxEvents.Add(new OutboxEvent { EventType = "System.String", Payload = "\"x\"", DedupKey = "x" });
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = _newContext())
+            Assert.Equal(0, await Outbox(db).ProcessAsync());
+
+        Assert.Empty(_events.ReceivedCalls());
+        var row = Assert.Single(await RowsAsync());
+        Assert.Equal(_options.Outbox.MaxAttempts, row.Attempts);
+        Assert.Contains("Unknown event type", row.LastError);
+    }
+
+    [Fact]
+    public async Task WithTheOutboxOffAThrowingHandlerEndsTheCallAsBefore()
+    {
+        _options.Outbox.Enabled = false;
+        await SeedFirstPaymentAsync();
+        _events.DispatchAsync(Arg.Any<SubscriptionCreated<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("handler down")));
+
+        await using (var db = _newContext())
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Webhook(db).HandlePaymentAsync("tr_first"));
+
+        await _events.DidNotReceive().DispatchAsync(Arg.Any<OrderPaymentPaid<string>>(), Arg.Any<CancellationToken>());
+        Assert.Empty(await RowsAsync());
+    }
+
+    // --- Review findings ----------------------------------------------------------------------
+
+    [Fact]
+    public async Task AFailureLaterInTheCallKeepsTheEventsWhoseStateWasSaved()
+    {
+        var (subscriptionId, _) = await SeedFirstPaymentAsync();
+        var response = await _mollie.GetPaymentAsync("tr_first");
+        response.AmountChargedBack = new Mollie.Api.Models.Amount(Mollie.Api.Models.Currency.EUR, 5.00m);
+
+        await using (var db = _shared.NewContext(new FailChargebackSave()))
+            await Assert.ThrowsAsync<DbUpdateException>(() => Webhook(db).HandlePaymentAsync("tr_first"));
+
+        // The subscription was activated and saved: its event is kept, due now. The chargeback's
+        // save failed, so its event is not.
+        var row = Assert.Single(await RowsAsync());
+        Assert.Equal("SubscriptionCreated:" + subscriptionId, row.DedupKey);
+        Assert.Null(row.LockedUntil);
+        Assert.Null(row.DispatchedAt);
+        await using (var db = _newContext())
+            Assert.Equal(0m, (await db.Payments.SingleAsync()).AmountChargedBack);
+
+        await using (var db = _newContext())
+            Assert.Equal(1, await Outbox(db).ProcessAsync());
+        await _events.Received(1).DispatchAsync(
+            Arg.Is<SubscriptionCreated<string>>(e => e.Subscription.Id == subscriptionId), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task WhatAFailedHandlerLeftUnsavedIsNotCommitted()
+    {
+        var (_, paymentId) = await SeedFirstPaymentAsync();
+        _events.DispatchAsync(Arg.Any<OrderPaymentPaid<string>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                call.Arg<OrderPaymentPaid<string>>().Payment.Status = "changed by a failed handler";
+                return Task.FromException(new InvalidOperationException("handler down"));
+            });
+
+        await using (var db = _newContext())
+            await Webhook(db).HandlePaymentAsync("tr_first");
+
+        await _events.Received(1).DispatchAsync(Arg.Any<FirstPaymentPaid<string>>(), Arg.Any<CancellationToken>());
+        await using (var db = _newContext())
+            Assert.Equal("paid", (await db.Payments.SingleAsync()).Status);
+        var rows = await RowsAsync();
+        Assert.Equal(1, Assert.Single(rows, r => r.DedupKey == "OrderPaymentPaid:" + paymentId).Attempts);
+        Assert.Equal(2, rows.Count(r => r.DispatchedAt != null));
+    }
+
+    [Fact]
+    public async Task EventsThatWaitDoNotHideADueOneBehindThem()
+    {
+        var (_, paymentId) = await SeedFirstPaymentAsync();
+        await using (var db = _newContext())
+        {
+            for (int i = 0; i < 150; i++)
+            {
+                db.OutboxEvents.Add(new OutboxEvent
+                {
+                    EventType = "waiting", Payload = "{}", DedupKey = "waiting:" + i, LockedUntil = _clock.Now.AddHours(1),
+                });
+            }
+
+            db.OutboxEvents.Add(new OutboxEvent
+            {
+                EventType = typeof(FirstPaymentFailed<>).FullName!, Payload = FirstPaymentFailedPayload(paymentId),
+                DedupKey = "FirstPaymentFailed:" + paymentId,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = _newContext())
+            Assert.Equal(1, await Outbox(db).ProcessAsync());
+    }
+
+    // Measured: this name does not resolve, so the prefix check alone already refuses it. The
+    // exact-name check in Deserialize is defence in depth and is not pinned by this test.
+    [Fact]
+    public async Task ATypeNameThatOnlyStartsLikeAnEventIsGivenUp()
+    {
+        var (_, paymentId) = await SeedFirstPaymentAsync();
+        await using (var db = _newContext())
+        {
+            db.OutboxEvents.Add(new OutboxEvent
+            {
+                EventType = "CashierMollie.Events.FirstPaymentFailed`1[[System.Int32, System.Private.CoreLib]]",
+                Payload = FirstPaymentFailedPayload(paymentId), DedupKey = "x",
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = _newContext())
+            Assert.Equal(0, await Outbox(db).ProcessAsync());
+
+        Assert.Empty(_events.ReceivedCalls());
+        Assert.Equal(_options.Outbox.MaxAttempts, Assert.Single(await RowsAsync()).Attempts);
+    }
+
+    [RequiresPostgresFact]
+    public Task WithoutTheTableTheWebhookDispatchesDirectly_Postgres() => OnPostgres(async () =>
+    {
+        await SeedFirstPaymentAsync();
+        await using (var db = _newContext())
+            await db.Database.ExecuteSqlRawAsync("DROP TABLE cashier_outbox_events");
+
+        await using (var db = _newContext())
+            await Webhook(db).HandlePaymentAsync("tr_first");
+
+        await _events.Received(1).DispatchAsync(Arg.Any<SubscriptionCreated<string>>(), Arg.Any<CancellationToken>());
+        await _events.Received(1).DispatchAsync(Arg.Any<OrderPaymentPaid<string>>(), Arg.Any<CancellationToken>());
+        await _events.Received(1).DispatchAsync(Arg.Any<FirstPaymentPaid<string>>(), Arg.Any<CancellationToken>());
+        await using (var db = _newContext())
+            Assert.Equal("paid", (await db.Payments.SingleAsync()).Status);
+    });
+}

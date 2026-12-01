@@ -305,12 +305,14 @@ Found by the security review of Managed dunning; none of it was introduced there
   activates on `OrderPaymentPaid` reactivated on the chargeback. Status events now need a status
   change; pinned by `HandlePaymentAsync_ChargebackOnAPaidPayment_DoesNotReportItPaidAgain`
   (red before). Every earlier chargeback test started from `open` and could not see it.
-- **A throwing webhook handler loses the events after it — measured 2026-12-01, documented, not
-  fixed:** the webhook saves the state, then dispatches. A throw answers 500, Mollie retries, and
+- **A throwing webhook handler loses the events after it — measured 2026-12-01, FIXED the same
+  day by the event outbox (`cashier_outbox_events`, `OutboxTests`, maintainer approved the schema
+  change). Original finding:** the webhook saves the state, then dispatches. A throw answers 500, Mollie retries, and
   the retry finds nothing new, so neither the failed event nor the ones after it in that call are
   dispatched (first payment: `SubscriptionCreated`, `OrderPaymentPaid`, `FirstPaymentPaid`).
-  README "When a handler throws" says so. **Open:** closing it needs an outbox (a table of
-  undispatched events, written in the same save), which is a schema decision for the maintainer.
+  **Still open from it:** rows of dispatched events are kept (no retention job), and only
+  `ChargebackReceived`, `SubscriptionPastDue` and `SubscriptionPaymentRecovered` are stored in the
+  same save as their state change; the others are stored right after it.
   **Unmeasured, from the same review:** payment rows created with Mollie's final status already
   stored (immediate mandate charges, e.g. `ChargeBuilder`, both engines) never get
   `OrderPaymentPaid` from their webhook, because the status does not change; whether each site

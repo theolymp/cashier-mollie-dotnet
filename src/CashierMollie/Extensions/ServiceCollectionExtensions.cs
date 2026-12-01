@@ -57,6 +57,11 @@ public static class ServiceCollectionExtensions
         services.AddScoped<DunningService<TKey>>();
         services.AddHostedService<DunningBackgroundService<TKey>>();
 
+        // The webhook's event outbox: dispatches again what failed. Registered always; returns at
+        // once when CashierMollie:Outbox:Enabled is false.
+        services.AddScoped<OutboxService<TKey>>();
+        services.AddHostedService<OutboxBackgroundService<TKey>>();
+
         // Startup diagnostics: surfaces the effective billing engine and warns about a webhook URL
         // Mollie cannot call back. Both failure modes are otherwise silent until real payments run.
         services.AddHostedService<CashierStartupDiagnostics>();

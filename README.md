@@ -87,7 +87,7 @@ CashierMollie provides a fluent, expressive API for managing [Mollie](https://ww
 - **Invoice interface** -- `IInvoiceGenerator<TKey>` is declared and registered, but **nothing in this library calls it**; implementing it currently has no effect
 - **Webhook handling** -- opt-in middleware for automatic processing of Mollie payment notifications
 - **Event system** -- 29 domain events via pluggable `ICashierEventDispatcher`
-- **EF Core integration** -- 7 entities across 7 tables with a single `ModelBuilder` extension
+- **EF Core integration** -- 8 entities across 8 tables with a single `ModelBuilder` extension
 - **Generic owner key** -- supports `string`, `int`, `Guid`, or any `IEquatable<TKey>` type for your user model
 - **Dependency injection** -- first-class ASP.NET Core DI support with a single `AddCashierMollie<TKey>()` call
 
@@ -244,9 +244,9 @@ public class AppDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
-        // Adds all 7 CashierMollie tables: cashier_subscriptions, cashier_order_items,
+        // Adds all 8 CashierMollie tables: cashier_subscriptions, cashier_order_items,
         // cashier_payments, cashier_orders, cashier_credits, cashier_refunds,
-        // cashier_redeemed_coupons
+        // cashier_redeemed_coupons, cashier_outbox_events
         modelBuilder.ApplyCashierMollie<string>();
     }
 }
@@ -972,24 +972,41 @@ If you don't register a handler, CashierMollie uses a built-in `NullCashierEvent
 
 #### When a handler throws
 
-On the paths below, an event is dispatched **after** the state it reports was saved, and it is
-not dispatched again. A handler that throws there does not get a second chance from the library:
+**Webhook (outbox, on by default):** every event of a webhook call is stored in
+`cashier_outbox_events` and then dispatched, in the order it arose (for a first payment:
+`SubscriptionCreated`, `OrderPaymentPaid`, `FirstPaymentPaid`). A handler that throws does not end
+the call: the exception is logged, the events after it are dispatched, and the webhook answers 200.
+`OutboxBackgroundService` dispatches the failed event again, after one minute and then with a
+doubling wait of at most an hour, up to `Outbox:MaxAttempts` (25, about a day); after that the row
+stays with `LastError` and an error is logged.
 
-- **Webhook:** the exception reaches the middleware, which answers 500 (200 for a
-  `CashierException`, which Mollie does not retry), and Mollie calls the webhook again. That call
-  finds no new status and no new chargeback, so it dispatches none of the payment's events again
-  (only the past-due reconciliation still runs). Events that would have followed in the same call
-  are lost as well. For a first payment the order is
-  `SubscriptionCreated`, `OrderPaymentPaid`, `FirstPaymentPaid`: if the first handler throws, the
-  other two never run.
-- **Dunning job, and the `Managed` engine after a charge** (`OrderProcessed`,
-  `ChargeRecordingFailed`): the exception is logged, and the event is not repeated.
+- **At least once.** An event is marked dispatched only after its handler returned. A process that
+  dies in between dispatches it again, and a retried event can arrive after later ones. Make
+  handlers idempotent (key on the payment or subscription id).
+- **Once per event.** Each row has a unique `DedupKey` (e.g. `OrderPaymentPaid:<payment id>`): the
+  same event arising twice, for example from two webhook calls at once, is stored and dispatched
+  once.
+- **Stored with its state where the code allows it:** `ChargebackReceived`, `SubscriptionPastDue`
+  and `SubscriptionPaymentRecovered` are saved in the same `SaveChanges` as the change they
+  report. The other events are saved right after the payment's state. If a later step of the
+  call throws, the events recorded so far are still saved and dispatched by the background job;
+  only a crash of the process between the two saves can lose them.
+- **A failed handler's unsaved changes are discarded.** Handlers usually share the scoped
+  `DbContext`; what a throwing handler added or changed and did not save is detached before the
+  outbox records the failure, so it is neither committed nor able to break that save.
+- A redelivered event is rebuilt from JSON: its entities are copies as they were when the event
+  arose, without navigation properties (`Payment.Subscription`, `Subscription.OrderItems`).
+- `Outbox:Enabled = false` restores the old behaviour and needs no table: the webhook dispatches
+  directly, a throwing handler ends the call with 500, and the events after it are lost (Mollie's
+  retry finds nothing new and dispatches nothing).
 
-Catch inside your handler, and keep your own record of work that must be retried.
+**Dunning job, and the `Managed` engine after a charge** (`OrderProcessed`,
+`ChargeRecordingFailed`): these do not use the outbox. The exception is logged, and the event is
+not repeated. Catch inside your handler, and keep your own record of work that must be retried.
 
 ## Database Schema
 
-CashierMollie creates seven tables via the `ApplyCashierMollie<TKey>()` model builder extension:
+CashierMollie creates eight tables via the `ApplyCashierMollie<TKey>()` model builder extension:
 
 ### Upgrading to 0.6.0: new columns, and MollieNative starts charging
 
@@ -1007,7 +1024,7 @@ unchanged. One `dotnet ef migrations add` against your context picks up:
 |---|---|
 | `cashier_subscriptions` | `PriceNet`, `TaxRatePercent` (`decimal(18,4)` null), `Description` (`varchar(255)` null), `CycleValueNet` (`decimal(18,4)` null), `ReplacedBySubscriptionId` (`bigint` null), `CycleAnchorDay` (`int` null, from 0.6.0-beta.4), `PastDueSince` (`datetimeoffset` null), `DunningRemindersSent` (`int`, default 0) (both unreleased, after 0.6.0-beta.6) |
 | `cashier_payments` | `AmountNet`, `TaxRatePercent` (`decimal(18,4)` null), `CreditNet` (`decimal(18,4)`, default 0), `SettlesPaymentId` (`bigint` null, indexed) |
-| `cashier_order_items` | `RowVersion` (`bigint` on PostgreSQL, default 0; unreleased, after 0.6.0-beta.8). The Managed engine claims an item through it before charging, so several instances can run the billing pass; without the column the pass fails |
+| `cashier_order_items` | `RowVersion` (`bigint` on PostgreSQL, default 0; since 0.6.0-beta.9). The Managed engine claims an item through it before charging, so several instances can run the billing pass; without the column the pass fails |
 
 `past_due` is a new value of `cashier_subscriptions.Status`; if you filter on status yourself, decide
 what it means for you.
@@ -1151,6 +1168,30 @@ and will not tell you.
 | `Code` | `varchar(255)` | Coupon code |
 | `SubscriptionName` | `varchar(255)` | Associated subscription |
 | `TimesLeft` | `int?` | Remaining redemptions |
+
+### `cashier_outbox_events`
+
+New after 0.6.0-beta.9: a new table, nothing else changes, so the migration only adds it. Without
+it the webhook logs an error and dispatches its events directly, as with the outbox off (no retry),
+and the background job logs an error each minute. Migrate, or set `CashierMollie:Outbox:Enabled`
+to `false` until you have.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `Id` | `bigint` PK | Auto-increment ID, also the delivery order |
+| `EventType` | `varchar(255)` | Event type in `CashierMollie.Events` |
+| `Payload` | `text` | The event as JSON |
+| `DedupKey` | `varchar(200)` unique | What makes the event unique |
+| `Attempts` | `int` | Failed dispatches |
+| `LastError` | `varchar(2000)?` | Last failure |
+| `LockedUntil` | `timestamptz?` | Not picked up before this time |
+| `DispatchedAt` | `timestamptz?` | When the dispatch went through (indexed) |
+| `RowVersion` | `bigint` | Concurrency token |
+
+Dispatched rows are kept (they carry the `DedupKey`); delete old ones yourself if the table grows.
+`Payload` holds the event's entities (owner id, Mollie payment, mandate and customer ids), so an
+owner's data erasure covers this table too. `LastError` holds the failing exception's type and
+message, which come from your handler.
 
 ## API Reference
 

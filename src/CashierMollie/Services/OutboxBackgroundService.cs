@@ -1,0 +1,51 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace CashierMollie.Services;
+
+/// <summary>
+/// Runs <see cref="OutboxService{TKey}.ProcessAsync"/> every <see cref="OutboxOptions.CheckInterval"/>.
+/// Returns at once when <see cref="OutboxOptions.Enabled"/> is false.
+/// </summary>
+public partial class OutboxBackgroundService<TKey> : BackgroundService where TKey : IEquatable<TKey>
+{
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly OutboxOptions _options;
+    private readonly ILogger<OutboxBackgroundService<TKey>> _logger;
+
+    /// <summary>Initializes a new instance of <see cref="OutboxBackgroundService{TKey}"/>.</summary>
+    public OutboxBackgroundService(IServiceScopeFactory scopeFactory, IOptions<CashierMollieOptions> options,
+        ILogger<OutboxBackgroundService<TKey>> logger)
+    {
+        _scopeFactory = scopeFactory;
+        _options = options.Value.Outbox;
+        _logger = logger;
+    }
+
+    /// <inheritdoc />
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        if (!_options.Enabled)
+            return;
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                using var scope = _scopeFactory.CreateScope();
+                await scope.ServiceProvider.GetRequiredService<OutboxService<TKey>>().ProcessAsync(stoppingToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                LogPassFailed(_logger, ex);
+            }
+
+            await Task.Delay(_options.CheckInterval, stoppingToken);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Outbox pass failed")]
+    private static partial void LogPassFailed(ILogger logger, Exception ex);
+}
