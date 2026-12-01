@@ -167,6 +167,33 @@ public class WebhookServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task HandlePaymentAsync_ChargebackOnAPaidPayment_DoesNotReportItPaidAgain()
+    {
+        // The usual order: the payment was paid (and OrderPaymentPaid dispatched) days ago, then a
+        // chargeback arrives. Mollie keeps the status "paid"; only the chargeback is new.
+        var localPayment = new Payment<string>
+        {
+            OwnerId = "user-1",
+            MolliePaymentId = "tr_cb_paid",
+            Status = "paid",
+            Amount = 10.00m,
+        };
+        _db.Payments.Add(localPayment);
+        await _db.SaveChangesAsync();
+
+        var response = MockPaymentResponse("tr_cb_paid", "paid");
+        response.AmountChargedBack = new Mollie.Api.Models.Amount(Mollie.Api.Models.Currency.EUR, 10.00m);
+        _mollieClient.GetPaymentAsync("tr_cb_paid", Arg.Any<CancellationToken>()).Returns(response);
+
+        await _sut.HandlePaymentAsync("tr_cb_paid");
+
+        await _eventDispatcher.Received(1).DispatchAsync(
+            Arg.Any<ChargebackReceived<string>>(), Arg.Any<CancellationToken>());
+        await _eventDispatcher.DidNotReceive().DispatchAsync(
+            Arg.Any<OrderPaymentPaid<string>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task HandlePaymentAsync_WithChargeback_NoNewChargeback_DoesNotDispatch()
     {
         // Payment already has 5.00 charged back, Mollie reports same amount
