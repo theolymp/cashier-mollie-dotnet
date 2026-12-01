@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **A chargeback no longer dispatches `OrderPaymentPaid` again.** Mollie keeps a charged-back
+  payment's status `paid`, and the webhook dispatched the status event on every call with
+  something new, so a handler that grants access on `OrderPaymentPaid` granted it again when
+  the money was taken back. Status events (`OrderPaymentPaid`, `OrderPaymentFailed`) now fire
+  only when the status changed; `ChargebackReceived` is unchanged.
+
+### Documentation
+
+- README, "When a handler throws": on the webhook a throwing handler is not retried, and the
+  events after it in the same call are lost.
+
 ### Added
 
 - **`ChargeRecordingFailed<TKey>`** (`Managed` engine): dispatched when Mollie accepted a charge

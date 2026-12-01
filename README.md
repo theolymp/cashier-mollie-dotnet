@@ -970,6 +970,23 @@ builder.Services.AddScoped<ICashierEventDispatcher, CashierEventHandler>();
 
 If you don't register a handler, CashierMollie uses a built-in `NullCashierEventDispatcher` that silently discards all events.
 
+#### When a handler throws
+
+On the paths below, an event is dispatched **after** the state it reports was saved, and it is
+not dispatched again. A handler that throws there does not get a second chance from the library:
+
+- **Webhook:** the exception reaches the middleware, which answers 500 (200 for a
+  `CashierException`, which Mollie does not retry), and Mollie calls the webhook again. That call
+  finds no new status and no new chargeback, so it dispatches none of the payment's events again
+  (only the past-due reconciliation still runs). Events that would have followed in the same call
+  are lost as well. For a first payment the order is
+  `SubscriptionCreated`, `OrderPaymentPaid`, `FirstPaymentPaid`: if the first handler throws, the
+  other two never run.
+- **Dunning job, and the `Managed` engine after a charge** (`OrderProcessed`,
+  `ChargeRecordingFailed`): the exception is logged, and the event is not repeated.
+
+Catch inside your handler, and keep your own record of work that must be retried.
+
 ## Database Schema
 
 CashierMollie creates seven tables via the `ApplyCashierMollie<TKey>()` model builder extension:

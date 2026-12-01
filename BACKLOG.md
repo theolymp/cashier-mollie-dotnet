@@ -299,6 +299,22 @@ Found by the security review of Managed dunning; none of it was introduced there
   dispatches `ChargeRecordingFailed` (2026-11-30, pinned by the same test, and by
   `AFailureAfterTheChargeIsNotReportedAsAFailedPayment` for the recorded case, which dispatches
   none). **Open:** a throwing `OrderProcessed` handler is only logged.
+- **Chargeback reported as a payment — fixed 2026-12-01 (unreleased):** Mollie keeps a
+  charged-back payment `paid`, and the webhook dispatched `OrderPaymentPaid` on every call with
+  something new, so each chargeback also reported the payment as paid again. A consumer that
+  activates on `OrderPaymentPaid` reactivated on the chargeback. Status events now need a status
+  change; pinned by `HandlePaymentAsync_ChargebackOnAPaidPayment_DoesNotReportItPaidAgain`
+  (red before). Every earlier chargeback test started from `open` and could not see it.
+- **A throwing webhook handler loses the events after it — measured 2026-12-01, documented, not
+  fixed:** the webhook saves the state, then dispatches. A throw answers 500, Mollie retries, and
+  the retry finds nothing new, so neither the failed event nor the ones after it in that call are
+  dispatched (first payment: `SubscriptionCreated`, `OrderPaymentPaid`, `FirstPaymentPaid`).
+  README "When a handler throws" says so. **Open:** closing it needs an outbox (a table of
+  undispatched events, written in the same save), which is a schema decision for the maintainer.
+  **Unmeasured, from the same review:** payment rows created with Mollie's final status already
+  stored (immediate mandate charges, e.g. `ChargeBuilder`, both engines) never get
+  `OrderPaymentPaid` from their webhook, because the status does not change; whether each site
+  dispatches it itself is not checked yet.
 - **Mandate per owner, not per subscription — checked 2026-11-26, intended, no change:** a Mollie
   mandate belongs to the customer, and the library keeps one customer per owner
   (`MollieCustomerId` is copied from the owner onto every subscription). Charging the owner's

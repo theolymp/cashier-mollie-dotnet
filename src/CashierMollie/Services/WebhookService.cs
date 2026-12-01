@@ -242,13 +242,14 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
                     localPayment.Currency, localPayment.OwnerId), ct);
         }
 
-        // Dispatch payment events
-        if (molliePayment.Status == "paid")
+        // Dispatch payment events, only for a status that changed: a chargeback on a paid payment
+        // leaves Mollie's status "paid", and is not a second payment.
+        if (statusChanged && molliePayment.Status == "paid")
         {
             await _eventDispatcher.DispatchAsync(
                 new OrderPaymentPaid<TKey>(localPayment, subscription, localPayment.OwnerId), ct);
         }
-        else if (molliePayment.Status is "failed" or "canceled" or "expired")
+        else if (statusChanged && molliePayment.Status is "failed" or "canceled" or "expired")
         {
             await _eventDispatcher.DispatchAsync(
                 new OrderPaymentFailed<TKey>(localPayment, subscription, localPayment.OwnerId), ct);
