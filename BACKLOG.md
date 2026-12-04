@@ -314,10 +314,18 @@ Found by the security review of Managed dunning; none of it was introduced there
   `SubscriptionPaymentRecovered` are stored in the same save as their state change; the others are
   stored right after it (a failure later in the call still stores them, a process crash between the
   saves does not). Retention of dispatched rows: `Outbox:RetentionDays`, default 30.
-  **Unmeasured, from the same review:** payment rows created with Mollie's final status already
-  stored (immediate mandate charges, e.g. `ChargeBuilder`, both engines) never get
-  `OrderPaymentPaid` from their webhook, because the status does not change; whether each site
-  dispatches it itself is not checked yet.
+  **Final status at creation — measured and FIXED 2026-12-05 (unreleased):** four mandate charges
+  stored Mollie's answer as their status (`ChargeBuilder`, MollieNative first cycle and upgrade,
+  Managed cycle charge), and none dispatched a payment event, so a charge paid or declined at once
+  got neither `OrderPaymentPaid` nor `OrderPaymentFailed` (tests red before: 0 calls). Now
+  `PaymentEvents.DispatchIfFinalAsync` dispatches it where the status is stored; the webhook still
+  sees no change and adds none. Pinned by the `*FinalStatus*` tests in `ChargeBuilderTests`,
+  `NativeBillingTests` and `ManagedBillingEngineTests` (helper as no-op: 8 of 9 red). The three
+  checkout first payments are left alone: they are `open` until the customer pays. Review
+  (Sonnet, no Critical/High): the creation-site events are dispatched directly, not through the
+  outbox, so a throwing handler loses them (logged on Managed, thrown on the others). On
+  `ChargeBuilder` a throw after the charge makes `CreateAsync` throw for a charge that exists, and a
+  retrying caller charges again: pre-existing with `OrderCreated`, still open.
 - **Mandate per owner, not per subscription — checked 2026-11-26, intended, no change:** a Mollie
   mandate belongs to the customer, and the library keeps one customer per owner
   (`MollieCustomerId` is copied from the owner onto every subscription). Charging the owner's

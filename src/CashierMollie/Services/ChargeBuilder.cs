@@ -127,6 +127,7 @@ public class ChargeBuilder<TKey> : IChargeBuilder<TKey> where TKey : IEquatable<
 
         await _eventDispatcher.DispatchAsync(
             new OrderCreated<TKey>(order.Id, _owner.Id), ct);
+        await PaymentEvents.DispatchIfFinalAsync(_eventDispatcher, localPayment, null, ct);
 
         return new ChargeResult<TKey>(localPayment, order, checkoutUrl, requiresAction);
     }

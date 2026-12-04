@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A mandate charge that Mollie answers as `paid` or `failed` at once now dispatches
+  `OrderPaymentPaid` or `OrderPaymentFailed`.** The webhook reports a status only when it changes,
+  and these charges were stored with their final status, so neither event was ever dispatched (a
+  card charged or declined immediately). The code that stores the status now dispatches the event,
+  once: `ChargeBuilder` with a mandate, the first cycle and an upgrade on MollieNative, and each
+  Managed cycle charge.
 - **A chargeback no longer dispatches `OrderPaymentPaid` again.** Mollie keeps a charged-back
   payment's status `paid`, and the webhook dispatched the status event on every call with
   something new, so a handler that grants access on `OrderPaymentPaid` granted it again when
