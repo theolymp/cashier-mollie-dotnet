@@ -230,7 +230,7 @@ public class CashierService<TKey> : ICashierService<TKey> where TKey : IEquatabl
 
     /// <inheritdoc />
     public IChargeBuilder<TKey> NewCharge(IBillable<TKey> owner, decimal amount)
-        => new ChargeBuilder<TKey>(_db, _mollieClient, _eventDispatcher, _options, owner, amount);
+        => new ChargeBuilder<TKey>(_db, _mollieClient, _eventDispatcher, _options, owner, amount, _logger, _time);
 
     /// <inheritdoc />
     public async Task<PaymentMethodUpdateResult> UpdatePaymentMethodAsync(IBillable<TKey> owner,

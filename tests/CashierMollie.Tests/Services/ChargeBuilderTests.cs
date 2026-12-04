@@ -3,7 +3,10 @@ using CashierMollie.Events;
 using CashierMollie.Interfaces;
 using CashierMollie.Models;
 using CashierMollie.Services;
+using CashierMollie.Testing;
 using CashierMollie.Tests.TestHelpers;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Mollie.Api.Models.Payment.Response;
@@ -142,6 +145,146 @@ public class ChargeBuilderTests : IDisposable
 
         Assert.Single(_dispatcher.ReceivedCalls(),
             c => c.GetArguments()[0]?.GetType() == expected);
+    }
+
+    // --- A repeated charge and a throwing handler --------------------------------------------
+
+    /// <summary>The library's fake Mollie: a repeated Idempotency-Key returns the first payment.</summary>
+    private readonly FakeMollieClient _fake = new();
+
+    private async Task<ChargeBuilder<string>> FakeCharge(decimal amount = 9.99m)
+    {
+        _options.WebhookUrl = "https://example.test/cashier/webhook";
+        var customer = (await _fake.CreateCustomerAsync("u")).Id;
+        _fakeOwner ??= new TestBillable("user-1", customer, _fake.AddMandate(customer));
+        return new ChargeBuilder<string>(_db, _fake, _dispatcher, _options, _fakeOwner, amount);
+    }
+
+    private TestBillable? _fakeOwner;
+
+    [Fact]
+    public async Task CreateAsync_RepeatedWithTheSameKey_ChargesOnceAndReturnsTheFirstCharge()
+    {
+        var first = await (await FakeCharge()).WithIdempotencyKey("order-1").CreateAsync();
+        var again = await (await FakeCharge()).WithIdempotencyKey("order-1").CreateAsync();
+
+        Assert.Single(_fake.Payments);
+        Assert.Equal(first.Payment.Id, again.Payment.Id);
+        Assert.Equal(first.Order.Id, again.Order.Id);
+        Assert.Single(_db.Payments);
+        Assert.Single(_db.Orders);
+        await _dispatcher.Received(1).DispatchAsync(Arg.Any<OrderCreated<string>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task CreateAsync_TheSameKeyForAnotherAmount_IsAnotherCharge()
+    {
+        await (await FakeCharge(9.99m)).WithIdempotencyKey("order-1").CreateAsync();
+        await (await FakeCharge(19.99m)).WithIdempotencyKey("order-1").CreateAsync();
+
+        Assert.Equal(2, _fake.Payments.Count);
+        Assert.Equal(2, _db.Payments.Count());
+    }
+
+    [Fact]
+    public async Task CreateAsync_WithoutAKey_ChargesEachTime()
+    {
+        await (await FakeCharge()).CreateAsync();
+        await (await FakeCharge()).CreateAsync();
+
+        Assert.Equal(2, _fake.Payments.Count);
+        Assert.Equal(2, _db.Payments.Count());
+    }
+
+    [Fact]
+    public async Task CreateAsync_AHandlerThrowingAfterTheCharge_DoesNotThrow_AndTheEventFollowsLater()
+    {
+        _dispatcher.DispatchAsync(Arg.Any<OrderCreated<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("handler down")));
+
+        var result = await (await FakeCharge()).WithIdempotencyKey("order-1").CreateAsync();
+
+        Assert.Single(_fake.Payments);
+        var waiting = Assert.Single(_db.OutboxEvents.AsNoTracking(), e => e.DispatchedAt == null);
+        Assert.Equal($"OrderCreated:{result.Order.Id}", waiting.DedupKey);
+        Assert.Equal(1, waiting.Attempts);
+
+        _dispatcher.DispatchAsync(Arg.Any<OrderCreated<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+        var later = new LaterClock(DateTimeOffset.UtcNow.AddHours(2));
+        Assert.Equal(1, await new OutboxService<string>(_db, _dispatcher, Options.Create(_options),
+            NullLogger<OutboxService<string>>.Instance, later).ProcessAsync());
+        Assert.All(_db.OutboxEvents.AsNoTracking(), e => Assert.NotNull(e.DispatchedAt));
+        await _dispatcher.Received(2).DispatchAsync(
+            Arg.Is<OrderCreated<string>>(e => e.OrderId == result.Order.Id), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>Before the first save, records the same Mollie payment through another context.</summary>
+    private sealed class ConcurrentRepeat(Func<CashierDbContext<string>> other) : SaveChangesInterceptor
+    {
+        public long? WinnerPaymentId { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            var mine = eventData.Context!.ChangeTracker.Entries<Payment<string>>()
+                .FirstOrDefault(e => e.State == EntityState.Added)?.Entity;
+            if (WinnerPaymentId is null && mine is not null)
+            {
+                await using var db = other();
+                var payment = new Payment<string>
+                {
+                    OwnerId = mine.OwnerId, MolliePaymentId = mine.MolliePaymentId, Status = mine.Status,
+                    Amount = mine.Amount, Currency = mine.Currency,
+                };
+                db.Payments.Add(payment);
+                db.Orders.Add(new Order<string> { OwnerId = mine.OwnerId, MolliePaymentId = mine.MolliePaymentId });
+                await db.SaveChangesAsync(cancellationToken);
+                WinnerPaymentId = payment.Id;
+            }
+
+            return result;
+        }
+    }
+
+    [RequiresPostgresFact]
+    public async Task CreateAsync_AConcurrentRepeatRecordedFirst_IsReturnedInsteadOfThrowing_Postgres()
+    {
+        await using var pg = await PostgresTestServer.CreateAsync<string>();
+        var repeat = new ConcurrentRepeat(() => pg.NewContext());
+        await using var db = pg.NewContext([repeat]);
+        _options.WebhookUrl = "https://example.test/cashier/webhook";
+        var customer = (await _fake.CreateCustomerAsync("u")).Id;
+        var owner = new TestBillable("user-1", customer, _fake.AddMandate(customer));
+
+        var result = await new ChargeBuilder<string>(db, _fake, _dispatcher, _options, owner, 9.99m)
+            .WithIdempotencyKey("order-1").CreateAsync();
+
+        Assert.NotNull(repeat.WinnerPaymentId);
+        Assert.Equal(repeat.WinnerPaymentId, result.Payment.Id);
+        await using var check = pg.NewContext();
+        Assert.Single(check.Payments);
+        Assert.Single(check.Orders);
+    }
+
+    /// <summary>An own implementation written before <c>WithIdempotencyKey</c> existed.</summary>
+    private sealed class OlderBuilder : IChargeBuilder<string>
+    {
+        public IChargeBuilder<string> WithDescription(string description) => this;
+        public IChargeBuilder<string> WithMetadata(Dictionary<string, string> metadata) => this;
+        public Task<ChargeResult<string>> CreateAsync(CancellationToken ct = default) => throw new NotImplementedException();
+    }
+
+    [Fact]
+    public void AnOwnBuilderWithoutTheKeyCompiles_AndRefusesAKeyLoudly()
+    {
+        IChargeBuilder<string> builder = new OlderBuilder();
+        Assert.Throws<NotSupportedException>(() => builder.WithIdempotencyKey("order-1"));
+    }
+
+    private sealed class LaterClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 
     [Fact]

@@ -323,9 +323,17 @@ Found by the security review of Managed dunning; none of it was introduced there
   `NativeBillingTests` and `ManagedBillingEngineTests` (helper as no-op: 8 of 9 red). The three
   checkout first payments are left alone: they are `open` until the customer pays. Review
   (Sonnet, no Critical/High): the creation-site events are dispatched directly, not through the
-  outbox, so a throwing handler loses them (logged on Managed, thrown on the others). On
-  `ChargeBuilder` a throw after the charge makes `CreateAsync` throw for a charge that exists, and a
-  retrying caller charges again: pre-existing with `OrderCreated`, still open.
+  outbox, so a throwing handler loses them (logged on Managed, thrown on MollieNative).
+  **`ChargeBuilder` — FIXED 2026-12-05 (unreleased):** a throw after the charge made `CreateAsync`
+  throw for a charge that exists, and a retrying caller charged again. Now its events go through the
+  outbox (a throwing handler is logged and retried, `CreateAsync` returns), and
+  `WithIdempotencyKey` sends a key bound to payer, amount and currency: a repeat within Mollie's
+  hour gets the first payment back and `CreateAsync` returns the charge already recorded. The order
+  is created after the Mollie call, so a repeat leaves no extra order. Pinned in `ChargeBuilderTests`
+  against `FakeMollieClient` (four sabotages red); a concurrent repeat that loses the unique
+  `MolliePaymentId` gets the winner's charge back (PostgreSQL test, sabotage red). Review (Sonnet):
+  High and both Mediums fixed; with the outbox off a handler's exception is now only logged. Still open: a repeat after more than an hour,
+  or without a key, charges again; a durable local key would need a column.
 - **Mandate per owner, not per subscription — checked 2026-11-26, intended, no change:** a Mollie
   mandate belongs to the customer, and the library keeps one customer per owner
   (`MollieCustomerId` is copied from the owner onto every subscription). Charging the owner's

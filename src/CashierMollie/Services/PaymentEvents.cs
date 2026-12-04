@@ -21,4 +21,23 @@ internal static class PaymentEvents
             return dispatcher.DispatchAsync(new OrderPaymentFailed<TKey>(payment, subscription, payment.OwnerId), ct);
         return Task.CompletedTask;
     }
+
+    /// <summary>As <see cref="DispatchIfFinalAsync{TKey}"/>, recorded in an outbox with the webhook's keys.</summary>
+    internal static Task RecordIfFinalAsync<TKey>(OutboxService<TKey> outbox, Payment<TKey> payment,
+        Subscription<TKey>? subscription, CancellationToken ct) where TKey : IEquatable<TKey>
+    {
+        if (payment.Status == "paid")
+        {
+            return outbox.RecordAsync(new OrderPaymentPaid<TKey>(payment, subscription, payment.OwnerId),
+                $"OrderPaymentPaid:{payment.Id}", ct);
+        }
+
+        if (NativeSubscriptions.IsFailedStatus(payment.Status))
+        {
+            return outbox.RecordAsync(new OrderPaymentFailed<TKey>(payment, subscription, payment.OwnerId),
+                $"OrderPaymentFailed:{payment.Id}:{payment.Status}", ct);
+        }
+
+        return Task.CompletedTask;
+    }
 }

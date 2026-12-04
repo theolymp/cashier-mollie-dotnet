@@ -203,8 +203,13 @@ public sealed class FakeMollieClient : IMollieClientService
         {
             RequireCustomer(customerId);
             RequireAbsoluteWebhook(webhookUrl);
+            var key = Services.MollieIdempotency.Current;
+            if (key != null && _idempotentPayments.TryGetValue(key, out var earlier))
+                return Task.FromResult(earlier);
             var payment = NewPayment(customerId, amount, currency, description, "first", "open");
             payment.Links.Checkout = new UrlLink { Href = new Uri(CheckoutBase, payment.Id).ToString(), Type = "text/html" };
+            if (key != null)
+                _idempotentPayments[key] = payment;
             return Task.FromResult(payment);
         }
     }
