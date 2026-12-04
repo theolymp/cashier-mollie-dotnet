@@ -30,8 +30,15 @@ public interface IChargeBuilder<TKey> where TKey : IEquatable<TKey>
     /// customer the key also depends on the customer created on the first call: save the owner's
     /// customer id before you repeat.
     /// </summary>
+    /// <remarks>
+    /// A default member, so an own implementation of this interface keeps compiling. Its default
+    /// throws: a builder that ignored the key would let a retry charge twice without saying so.
+    /// </remarks>
     /// <param name="key">Your identifier for this charge; not empty.</param>
-    IChargeBuilder<TKey> WithIdempotencyKey(string key);
+    /// <exception cref="NotSupportedException">The implementation does not support idempotency keys.</exception>
+    IChargeBuilder<TKey> WithIdempotencyKey(string key) =>
+        throw new NotSupportedException(
+            $"{GetType().Name} does not support idempotency keys; a repeated charge would be charged again.");
 
     /// <summary>
     /// Creates the charge. If the owner has a valid mandate, a direct (recurring) payment is created.

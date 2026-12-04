@@ -267,6 +267,21 @@ public class ChargeBuilderTests : IDisposable
         Assert.Single(check.Orders);
     }
 
+    /// <summary>An own implementation written before <c>WithIdempotencyKey</c> existed.</summary>
+    private sealed class OlderBuilder : IChargeBuilder<string>
+    {
+        public IChargeBuilder<string> WithDescription(string description) => this;
+        public IChargeBuilder<string> WithMetadata(Dictionary<string, string> metadata) => this;
+        public Task<ChargeResult<string>> CreateAsync(CancellationToken ct = default) => throw new NotImplementedException();
+    }
+
+    [Fact]
+    public void AnOwnBuilderWithoutTheKeyCompiles_AndRefusesAKeyLoudly()
+    {
+        IChargeBuilder<string> builder = new OlderBuilder();
+        Assert.Throws<NotSupportedException>(() => builder.WithIdempotencyKey("order-1"));
+    }
+
     private sealed class LaterClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;

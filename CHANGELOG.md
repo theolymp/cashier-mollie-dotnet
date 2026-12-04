@@ -37,8 +37,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **`IChargeBuilder.WithIdempotencyKey(key)`.** Sent to Mollie as Idempotency-Key, bound to payer,
   amount and currency. A repeated `CreateAsync` with the same key within Mollie's hour returns the
-  charge already recorded instead of charging again. A new member of `IChargeBuilder<TKey>`: an
-  own implementation of the interface must add it.
+  charge already recorded instead of charging again. A default member of `IChargeBuilder<TKey>`: an
+  own implementation keeps compiling, and its `WithIdempotencyKey` throws `NotSupportedException`
+  until it implements the member.
 - **Event outbox:** new table `cashier_outbox_events` (**needs a migration**; it only adds the
   table), entity `OutboxEvent`, `OutboxService<TKey>` (public `ProcessAsync` for a consumer's own
   scheduler), `OutboxBackgroundService<TKey>` and `CashierMollieOptions.Outbox`
