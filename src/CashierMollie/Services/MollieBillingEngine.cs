@@ -212,7 +212,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
                 owner.MollieCustomerId, mandateId, price.Gross, _options.Currency,
                 price.Description, _options.EffectiveWebhookUrl, options.Metadata, ct);
 
-            _db.Payments.Add(new Payment<TKey>
+            var firstCycle = new Payment<TKey>
             {
                 OwnerId = owner.Id,
                 SubscriptionId = subscription.Id,
@@ -223,7 +223,8 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
                 AmountNet = price.Net,
                 TaxRatePercent = price.TaxRatePercent,
                 MollieMandateId = mandateId,
-            });
+            };
+            _db.Payments.Add(firstCycle);
 
             subscription.CycleStartedAt = now;
             subscription.CycleValueNet = price.Net;
@@ -245,6 +246,9 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
                 LogRegistrationDeferred(subscription.Id, ex);
             }
 
+            // After the registration, so a throwing handler cannot keep a charged subscription
+            // from being registered at Mollie.
+            await PaymentEvents.DispatchIfFinalAsync(_eventDispatcher, firstCycle, subscription, ct);
             return new SubscriptionResult<TKey>(subscription, null, false);
         }
 
@@ -651,6 +655,8 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             await _eventDispatcher.DispatchAsync(new SubscriptionCancelled<TKey>(r, owner.Id), ct);
         await _eventDispatcher.DispatchAsync(new SubscriptionCreated<TKey>(subscription, owner.Id), ct);
         await _eventDispatcher.DispatchAsync(new SubscriptionUpgraded<TKey>(result, owner.Id), ct);
+        if (payment != null)
+            await PaymentEvents.DispatchIfFinalAsync(_eventDispatcher, payment, subscription, ct);
 
         return result;
     }

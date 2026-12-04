@@ -4,6 +4,8 @@ using CashierMollie.Interfaces;
 using CashierMollie.Models;
 using CashierMollie.Services;
 using CashierMollie.Tests.TestHelpers;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Mollie.Api.Models.Payment.Response;
 using NSubstitute;
 
@@ -115,6 +117,31 @@ public class ChargeBuilderTests : IDisposable
         // Verify order persisted in DB
         var savedOrder = await _db.Orders.FindAsync(result.Order.Id);
         Assert.NotNull(savedOrder);
+    }
+
+    // Mollie can answer a mandate charge with its final status. The webhook then sees no change,
+    // so the payment event must come from the charge, and only once across both.
+    [Theory]
+    [InlineData("paid", typeof(OrderPaymentPaid<string>))]
+    [InlineData("failed", typeof(OrderPaymentFailed<string>))]
+    public async Task CreateAsync_AFinalStatusAtCreationIsReportedOnce(string status, Type expected)
+    {
+        _mollieClient.CreateRecurringPaymentAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<decimal>(),
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
+            .Returns(CreateMockPaymentResponse("tr_final", status));
+        _mollieClient.GetPaymentAsync("tr_final", Arg.Any<CancellationToken>())
+            .Returns(CreateMockPaymentResponse("tr_final", status));
+
+        await new ChargeBuilder<string>(_db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 9.99m)
+            .CreateAsync();
+        await new WebhookService<string>(_db, _mollieClient, _dispatcher, Options.Create(_options),
+                NullLogger<WebhookService<string>>.Instance, TimeProvider.System)
+            .HandlePaymentAsync("tr_final");
+
+        Assert.Single(_dispatcher.ReceivedCalls(),
+            c => c.GetArguments()[0]?.GetType() == expected);
     }
 
     [Fact]

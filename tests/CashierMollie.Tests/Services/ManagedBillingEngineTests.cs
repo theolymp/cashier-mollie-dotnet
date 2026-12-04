@@ -304,6 +304,45 @@ public class ManagedBillingEngineTests : IDisposable
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>());
     }
 
+    // Mollie can answer a mandate charge with its final status; the webhook then sees no change,
+    // so the charge reports it.
+    [Theory]
+    [InlineData("paid", typeof(OrderPaymentPaid<string>), 1)]
+    [InlineData("failed", typeof(OrderPaymentFailed<string>), 1)]
+    [InlineData("pending", typeof(OrderPaymentPaid<string>), 0)]
+    public async Task ProcessDueItemsAsync_AFinalStatusAtOnceIsReported(string status, Type expected, int count)
+    {
+        var sub = new Subscription<string>
+        {
+            OwnerId = "u1", Name = "default", Plan = "pro", MollieCustomerId = "cst_test",
+            Status = SubscriptionStatus.Active, CycleStartedAt = DateTimeOffset.UtcNow.AddDays(-30),
+        };
+        _db.Subscriptions.Add(sub);
+        await _db.SaveChangesAsync();
+        _db.Payments.Add(new Payment<string>
+        {
+            OwnerId = "u1", SubscriptionId = sub.Id, MolliePaymentId = "tr_initial", MollieMandateId = "mdt_test",
+            Status = "paid", Amount = 9.99m, Currency = "EUR",
+        });
+        _db.OrderItems.Add(new OrderItem<string>
+        {
+            SubscriptionId = sub.Id, OwnerId = "u1", Description = "Pro plan", Currency = "EUR",
+            UnitPrice = 9.99m, Quantity = 1, ProcessAt = DateTimeOffset.UtcNow.AddHours(-1),
+        });
+        await _db.SaveChangesAsync();
+        var mockPayment = Substitute.For<PaymentResponse>();
+        mockPayment.Id = "tr_recurring";
+        mockPayment.Status = status;
+        _mollieClient.CreateRecurringPaymentAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<decimal>(),
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
+            .Returns(mockPayment);
+
+        await _engine.ProcessDueItemsAsync();
+
+        Assert.Equal(count, _dispatcher.ReceivedCalls().Count(c => c.GetArguments()[0]?.GetType() == expected));
+    }
+
     [Fact]
     public async Task ProcessDueItemsAsync_SchedulesNextOrderItem()
     {

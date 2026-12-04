@@ -348,6 +348,42 @@ public sealed class NativeBillingTests : IDisposable
 
     // ── Upgrade ─────────────────────────────────────────────────────────
 
+    // Mollie can answer a mandate charge with its final status; the webhook then sees no change.
+    // The event comes from the charge, and only once across the charge and the webhook.
+    private async Task FinalStatusIsReportedOnce(string status, Type expected, Func<Task> charge)
+    {
+        _mollie.CreateRecurringPaymentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<decimal>(),
+                Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(MolliePayment("tr_now", status, "mdt_1")));
+        _mollie.GetPaymentAsync("tr_now", Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(MolliePayment("tr_now", status, "mdt_1")));
+
+        await charge();
+        await _webhook.HandlePaymentAsync("tr_now");
+
+        Assert.Single(_events.ReceivedCalls(), c => c.GetArguments()[0]?.GetType() == expected);
+    }
+
+    [Theory]
+    [InlineData("paid", typeof(OrderPaymentPaid<string>))]
+    [InlineData("failed", typeof(OrderPaymentFailed<string>))]
+    public Task Create_WithMandate_AFinalStatusAtOnceIsReportedOnce(string status, Type expected) =>
+        FinalStatusIsReportedOnce(status, expected, () =>
+            _engine.CreateSubscriptionAsync(new TestBillable("u1", "cst_1", "mdt_1"), "pro", "pro",
+                new SubscriptionOptions()));
+
+    [Theory]
+    [InlineData("paid", typeof(OrderPaymentPaid<string>))]
+    [InlineData("failed", typeof(OrderPaymentFailed<string>))]
+    public async Task Upgrade_AFinalStatusAtOnceIsReportedOnce(string status, Type expected)
+    {
+        var pro = await SeedRegistered("pro", 9.99m, startedDaysAgo: 10.4);
+        _events.ClearReceivedCalls();
+        await FinalStatusIsReportedOnce(status, expected, () =>
+            _engine.UpgradeAsync(new TestBillable("u1", "cst_1", "mdt_1"), "team", "team", [pro]));
+    }
+
     [Fact]
     // pro 9.99 started 10.4 days ago: 19 whole days left, worth 9.99 x 19 / 30 = 6.327 -> 6.33.
     // team 24.99 - 6.33 = 18.66 net, x 1.19 = 22.2054 -> 22.21 charged now.

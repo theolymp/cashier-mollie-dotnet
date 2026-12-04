@@ -700,6 +700,9 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 AssignOrderNumber(order);
                 await _db.SaveChangesAsync(ct);
 
+                // The payment event first: the webhook will not report this status again, and a
+                // throwing OrderProcessed handler must not cost it.
+                await PaymentEvents.DispatchIfFinalAsync(_eventDispatcher, payment, subscription, ct);
                 await _eventDispatcher.DispatchAsync(
                     new OrderProcessed<TKey>(order.Id, item.OwnerId), ct);
             }
