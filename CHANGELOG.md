@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   card charged or declined immediately). The code that stores the status now dispatches the event,
   once: `ChargeBuilder` with a mandate, the first cycle and an upgrade on MollieNative, and each
   Managed cycle charge.
+- **A throwing event handler no longer makes `ChargeBuilder.CreateAsync` throw after the charge.**
+  Its events (`OrderCreated` and the payment event) go through the event outbox: the handler's
+  exception is logged and the event dispatched again later. Before, a caller that retried the
+  failed call charged the customer a second time. The order is now created after the Mollie call.
 - **A chargeback no longer dispatches `OrderPaymentPaid` again.** Mollie keeps a charged-back
   payment's status `paid`, and the webhook dispatched the status event on every call with
   something new, so a handler that grants access on `OrderPaymentPaid` granted it again when
@@ -31,6 +35,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`IChargeBuilder.WithIdempotencyKey(key)`.** Sent to Mollie as Idempotency-Key, bound to payer,
+  amount and currency. A repeated `CreateAsync` with the same key within Mollie's hour returns the
+  charge already recorded instead of charging again. A new member of `IChargeBuilder<TKey>`: an
+  own implementation of the interface must add it.
 - **Event outbox:** new table `cashier_outbox_events` (**needs a migration**; it only adds the
   table), entity `OutboxEvent`, `OutboxService<TKey>` (public `ProcessAsync` for a consumer's own
   scheduler), `OutboxBackgroundService<TKey>` and `CashierMollieOptions.Outbox`

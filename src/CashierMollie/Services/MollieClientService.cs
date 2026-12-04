@@ -66,7 +66,11 @@ public class MollieClientService : IMollieClientService
             SequenceType = SequenceType.First,
             Metadata = MetadataJson.Serialise(metadata),
         };
-        return await _paymentClient.CreatePaymentAsync(request, cancellationToken: ct);
+        if (MollieIdempotency.Current is not { } key)
+            return await _paymentClient.CreatePaymentAsync(request, cancellationToken: ct);
+
+        using (_paymentClient.WithIdempotencyKey(key))
+            return await _paymentClient.CreatePaymentAsync(request, cancellationToken: ct);
     }
 
     public async Task<PaymentResponse> CreateRecurringPaymentAsync(string customerId, string mandateId,

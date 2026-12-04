@@ -664,11 +664,21 @@ Create single payments using the fluent `IChargeBuilder`:
 ```csharp
 var result = await _cashier.NewCharge(user, 49.99m)
     .WithDescription("Premium add-on")
+    .WithIdempotencyKey($"addon-{orderId}")
     .CreateAsync();
 
 if (result.RequiresAction)
     return Redirect(result.CheckoutUrl!);
 ```
+
+- **Safe to retry with a key.** `WithIdempotencyKey` sends your key to Mollie, bound to payer, amount
+  and currency. Calling `CreateAsync` again with the same key within an hour returns the charge
+  already recorded; Mollie charges once. Without a key, or after that hour, each call is a new charge.
+- **A throwing handler does not undo the call.** `OrderCreated` and, for a charge Mollie reports
+  paid or failed at once, `OrderPaymentPaid`/`OrderPaymentFailed` go through the event outbox: the
+  handler's exception is logged, the event is dispatched again later, and `CreateAsync` returns the
+  charge. With `Outbox:Enabled = false` (or its table missing) the exception is only logged: the
+  call still returns, and that event is not dispatched again.
 
 ## Refunds
 

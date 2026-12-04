@@ -73,10 +73,14 @@ public sealed class PostgresTestDatabase<TKey> : IAsyncDisposable
     }
 
     /// <summary>A fresh context over the same database; each has its own change tracker.</summary>
-    public CashierDbContext<TKey> NewContext()
+    public CashierDbContext<TKey> NewContext() => NewContext([]);
+
+    /// <summary>As <see cref="NewContext()"/>, with interceptors.</summary>
+    public CashierDbContext<TKey> NewContext(Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
     {
         var options = new DbContextOptionsBuilder<CashierDbContext<TKey>>()
             .UseNpgsql(_target)
+            .AddInterceptors(interceptors)
             .Options;
         return new CashierDbContext<TKey>(options);
     }
