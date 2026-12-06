@@ -14,6 +14,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   card charged or declined immediately). The code that stores the status now dispatches the event,
   once: `ChargeBuilder` with a mandate, the first cycle and an upgrade on MollieNative, and each
   Managed cycle charge.
+- **A throwing event handler no longer fails a subscription call after the charge.** MollieNative
+  `CreateSubscriptionAsync` with a mandate and `UpgradeAsync`, and each Managed cycle charge,
+  record their events in the event outbox: the handler's exception is logged and the event
+  dispatched again later. On MollieNative `SubscriptionCreated` now follows the registration at
+  Mollie. A throwing `OrderProcessed` handler on Managed no longer loses the event.
+- **The outbox can redeliver `SubscriptionUpgraded`.** Its serializer dropped all model-typed
+  properties, also from the `UpgradeResult` the event carries, so the stored event could not be
+  read back. Only navigations of entities are dropped now.
 - **A throwing event handler no longer makes `ChargeBuilder.CreateAsync` throw after the charge.**
   Its events (`OrderCreated` and the payment event) go through the event outbox: the handler's
   exception is logged and the event dispatched again later. Before, a caller that retried the

@@ -181,7 +181,7 @@ public partial class ChargeBuilder<TKey> : IChargeBuilder<TKey> where TKey : IEq
         await PaymentEvents.RecordIfFinalAsync(outbox, localPayment, null, ct);
         try
         {
-            await outbox.DispatchRecordedAsync(ct);
+            await outbox.DispatchRecordedAsync(ct, afterCharge: true);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

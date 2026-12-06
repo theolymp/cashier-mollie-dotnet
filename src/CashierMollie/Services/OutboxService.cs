@@ -146,7 +146,12 @@ public partial class OutboxService<TKey> where TKey : IEquatable<TKey>
     /// logged and its event tried again later; the events after it are dispatched anyway. With the
     /// outbox off or its table missing, dispatches directly and lets the exception through, as before.
     /// </summary>
-    internal async Task DispatchRecordedAsync(CancellationToken ct)
+    /// <param name="ct">Cancellation token.</param>
+    /// <param name="afterCharge">
+    /// Called after a charge: with the outbox off, a throwing handler is logged and the events after
+    /// it are still dispatched, as the caller must not see an exception for a charge that went through.
+    /// </param>
+    internal async Task DispatchRecordedAsync(CancellationToken ct, bool afterCharge = false)
     {
         var recorded = _recorded.ToList();
         _recorded.Clear();
@@ -154,7 +159,23 @@ public partial class OutboxService<TKey> where TKey : IEquatable<TKey>
         if (!_options.Enabled || _storeUnavailable)
         {
             foreach (var r in recorded)
-                await DispatchAsync(r.Event, ct);
+            {
+                if (!afterCharge)
+                {
+                    await DispatchAsync(r.Event, ct);
+                    continue;
+                }
+
+                try
+                {
+                    await DispatchAsync(r.Event, ct);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    LogDirectDispatchFailed(_logger, r.Event.GetType().Name, ex);
+                }
+            }
+
             return;
         }
 
@@ -162,7 +183,17 @@ public partial class OutboxService<TKey> where TKey : IEquatable<TKey>
             return;
 
         // Not cancelled with the request: the state these events report is already saved.
-        await _db.SaveChangesAsync(CancellationToken.None);
+        try
+        {
+            await _db.SaveChangesAsync(CancellationToken.None);
+        }
+        catch
+        {
+            // Unsaved rows left tracked would fail every later save on this context.
+            foreach (var r in recorded.Where(r => r.Row != null && _db.Entry(r.Row).State == EntityState.Added))
+                _db.Entry(r.Row!).State = EntityState.Detached;
+            throw;
+        }
         foreach (var r in recorded)
             await DeliverAsync(r.Row!, r.Event, ct);
     }
@@ -421,18 +452,29 @@ public partial class OutboxService<TKey> where TKey : IEquatable<TKey>
             ?? throw new InvalidOperationException("The payload is null.");
     }
 
+    private static readonly HashSet<Type> EntityDefinitions =
+    [
+        typeof(Subscription<>), typeof(Payment<>), typeof(Order<>), typeof(OrderItem<>),
+        typeof(Credit<>), typeof(Refund<>), typeof(RedeemedCoupon<>),
+    ];
+
+    /// <summary>A type mapped by <see cref="CashierDbContext{TKey}"/>; other model types (results, prices) are plain data.</summary>
+    private static bool IsEntity(Type type) =>
+        type == typeof(OutboxEvent) || (type.IsGenericType && EntityDefinitions.Contains(type.GetGenericTypeDefinition()));
+
+    // Only on entities, and only their navigations. A result record such as UpgradeResult carries
+    // entities and other model types as its content: dropping those left its constructor without
+    // parameters to bind, so the event could never be dispatched again.
     private static void DropNavigations(JsonTypeInfo info)
     {
-        if (info.Kind != JsonTypeInfoKind.Object || info.Type.Namespace != typeof(OutboxEvent).Namespace)
+        if (info.Kind != JsonTypeInfoKind.Object || !IsEntity(info.Type))
             return;
 
         for (int i = info.Properties.Count - 1; i >= 0; i--)
         {
             var property = info.Properties[i].PropertyType;
-            bool isEntity = property.IsClass && property.Namespace == typeof(OutboxEvent).Namespace;
-            bool isCollection = property.IsGenericType
-                && property.GetGenericArguments().Any(a => a.Namespace == typeof(OutboxEvent).Namespace);
-            if (isEntity || isCollection)
+            bool isCollection = property.IsGenericType && property.GetGenericArguments().Any(IsEntity);
+            if (IsEntity(property) || isCollection)
                 info.Properties.RemoveAt(i);
         }
     }
@@ -442,6 +484,9 @@ public partial class OutboxService<TKey> where TKey : IEquatable<TKey>
         string text = $"{ex.GetType().FullName}: {ex.Message}";
         return text.Length <= MaxErrorLength ? text : text[..MaxErrorLength];
     }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Handler for {EventType} failed; with the outbox off it is not dispatched again")]
+    private static partial void LogDirectDispatchFailed(ILogger logger, string eventType, Exception ex);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Event {DedupKey} is already in the outbox; not recorded again")]
     private static partial void LogDuplicate(ILogger logger, string dedupKey);

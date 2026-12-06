@@ -11,6 +11,7 @@ using Microsoft.Extensions.Options;
 using Mollie.Api.Models;
 using Mollie.Api.Models.Payment.Response;
 using NSubstitute;
+using NSubstitute.ClearExtensions;
 using NSubstitute.ExceptionExtensions;
 
 namespace CashierMollie.Tests.Services;
@@ -363,6 +364,72 @@ public sealed class NativeBillingTests : IDisposable
         await _webhook.HandlePaymentAsync("tr_now");
 
         Assert.Single(_events.ReceivedCalls(), c => c.GetArguments()[0]?.GetType() == expected);
+    }
+
+    // ── A handler that throws after the charge ─────────────────────────
+
+    private sealed class LaterClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private void Throws<TEvent>() where TEvent : class =>
+        _events.DispatchAsync(Arg.Any<TEvent>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("handler down")));
+
+    private async Task<OutboxEvent> TheOneWaitingAsync()
+    {
+        var waiting = Assert.Single(_db.OutboxEvents.AsNoTracking(), e => e.DispatchedAt == null);
+        Assert.Equal(1, waiting.Attempts);
+        _events.ClearSubstitute(ClearOptions.ReturnValues);
+        int delivered = await new OutboxService<string>(_db, _events, Options.Create(_options),
+            NullLogger<OutboxService<string>>.Instance, new LaterClock(DateTimeOffset.UtcNow.AddHours(2))).ProcessAsync();
+        Assert.True(delivered == 1, _db.OutboxEvents.AsNoTracking().Single(e => e.Id == waiting.Id).LastError);
+        return waiting;
+    }
+
+    [Fact]
+    public async Task Create_WithMandate_AThrowingHandlerDoesNotFailTheCall_AndTheEventFollows()
+    {
+        Throws<SubscriptionCreated<string>>();
+
+        var result = await _engine.CreateSubscriptionAsync(new TestBillable("u1", "cst_1", "mdt_1"), "pro", "pro",
+            new SubscriptionOptions());
+
+        await CreateSubscriptionCalled(11.89m, "Plan pro", DateTimeOffset.UtcNow.AddDays(30));
+        Assert.Equal($"SubscriptionCreated:{result.Subscription.Id}", (await TheOneWaitingAsync()).DedupKey);
+        await _events.Received(2).DispatchAsync(
+            Arg.Is<SubscriptionCreated<string>>(e => e.Subscription.Id == result.Subscription.Id), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Upgrade_AThrowingHandlerDoesNotFailTheCall_AndTheEventFollowsIntact()
+    {
+        var pro = await SeedRegistered("pro", 9.99m, startedDaysAgo: 10.4);
+        Throws<SubscriptionUpgraded<string>>();
+
+        var result = await _engine.UpgradeAsync(new TestBillable("u1", "cst_1", "mdt_1"), "team", "team", [pro]);
+
+        Assert.StartsWith("SubscriptionUpgraded:", (await TheOneWaitingAsync()).DedupKey);
+        await _events.Received(2).DispatchAsync(
+            Arg.Is<SubscriptionUpgraded<string>>(e => e.Result.ChargedNet == result.ChargedNet
+                && e.Result.Replaced.Single().ValueNet == result.Replaced.Single().ValueNet
+                && e.Result.Subscription.Id == result.Subscription.Id),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Upgrade_WithTheOutboxOff_AThrowingHandlerSkipsNoLaterEvent()
+    {
+        _options.Outbox.Enabled = false;
+        var pro = await SeedRegistered("pro", 9.99m, startedDaysAgo: 10.4);
+        Throws<SubscriptionCancelled<string>>();
+
+        await _engine.UpgradeAsync(new TestBillable("u1", "cst_1", "mdt_1"), "team", "team", [pro]);
+
+        await _events.Received(1).DispatchAsync(Arg.Any<SubscriptionCreated<string>>(), Arg.Any<CancellationToken>());
+        await _events.Received(1).DispatchAsync(Arg.Any<SubscriptionUpgraded<string>>(), Arg.Any<CancellationToken>());
+        Assert.Empty(_db.OutboxEvents);
     }
 
     [Theory]

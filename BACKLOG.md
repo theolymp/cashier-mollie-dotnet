@@ -298,7 +298,8 @@ Found by the security review of Managed dunning; none of it was introduced there
   `AFailedChargeSaveDoesNotFailTheNextItem_Postgres`. A charged-but-unrecorded payment now
   dispatches `ChargeRecordingFailed` (2026-11-30, pinned by the same test, and by
   `AFailureAfterTheChargeIsNotReportedAsAFailedPayment` for the recorded case, which dispatches
-  none). **Open:** a throwing `OrderProcessed` handler is only logged.
+  none). A throwing `OrderProcessed` handler used to be only logged (event lost); since
+  2026-12-06 it goes through the outbox and is retried (`ProcessDueItemsAsync_AThrowingOrderProcessedHandler_GetsTheEventLater`).
 - **Chargeback reported as a payment — fixed 2026-12-01 (unreleased):** Mollie keeps a
   charged-back payment `paid`, and the webhook dispatched `OrderPaymentPaid` on every call with
   something new, so each chargeback also reported the payment as paid again. A consumer that
@@ -324,6 +325,18 @@ Found by the security review of Managed dunning; none of it was introduced there
   checkout first payments are left alone: they are `open` until the customer pays. Review
   (Sonnet, no Critical/High): the creation-site events are dispatched directly, not through the
   outbox, so a throwing handler loses them (logged on Managed, thrown on MollieNative).
+  **Engine events after a charge — FIXED 2026-12-06 (unreleased):** MollieNative create (with
+  mandate) and upgrade, and the Managed cycle charge, now record their events in the outbox; a
+  throwing handler no longer fails a call whose charge went through (a retrying caller would
+  subscribe and charge again). Found on the way: the outbox serializer dropped every
+  `CashierMollie.Models` property from non-entity records too, so `SubscriptionUpgraded` (its
+  `UpgradeResult`) could never be redelivered; now only entity navigations are dropped. Pinned
+  by the `AThrowing*` tests in `NativeBillingTests` and `ManagedBillingEngineTests` (three
+  sabotages red). Review (Sonnet, no Critical/High): with the outbox off, a throwing handler after
+  a charge no longer skips the events after it (`Upgrade_WithTheOutboxOff_…`, sabotage red); a
+  failed outbox save detaches its rows. Still open (Low): `MollieBillingEngine` uses
+  `TimeProvider.System` for its outbox (Managed takes an injected clock); the trial and checkout
+  paths of create still dispatch directly (nothing is charged there).
   **`ChargeBuilder` — FIXED 2026-12-05 (unreleased):** a throw after the charge made `CreateAsync`
   throw for a charge that exists, and a retrying caller charged again. Now its events go through the
   outbox (a throwing handler is logged and retried, `CreateAsync` returns), and
