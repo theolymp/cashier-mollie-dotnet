@@ -234,7 +234,6 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             // cannot lose it. A failed registration is retried by the webhook once this payment
             // is reported paid.
             await _db.SaveChangesAsync(ct);
-            await _eventDispatcher.DispatchAsync(new SubscriptionCreated<TKey>(subscription, owner.Id), ct);
             try
             {
                 await NativeSubscriptions.StartAtMollieAsync(_mollieClient, _options, subscription,
@@ -246,9 +245,14 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
                 LogRegistrationDeferred(subscription.Id, ex);
             }
 
-            // After the registration, so a throwing handler cannot keep a charged subscription
-            // from being registered at Mollie.
-            await PaymentEvents.DispatchIfFinalAsync(_eventDispatcher, firstCycle, subscription, ct);
+            // After the registration and through the outbox: the customer is charged, so a throwing
+            // handler must neither keep the subscription from being registered at Mollie nor make
+            // this call throw (a caller would subscribe and charge again).
+            var outbox = Outbox();
+            await outbox.RecordAsync(new SubscriptionCreated<TKey>(subscription, owner.Id),
+                $"SubscriptionCreated:{subscription.Id}", ct);
+            await PaymentEvents.RecordIfFinalAsync(outbox, firstCycle, subscription, ct);
+            await PaymentEvents.DispatchAfterChargeAsync(outbox, _logger, firstCycle.MolliePaymentId, ct);
             return new SubscriptionResult<TKey>(subscription, null, false);
         }
 
@@ -258,6 +262,9 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
 
         return new SubscriptionResult<TKey>(subscription, null, false);
     }
+
+    private OutboxService<TKey> Outbox() =>
+        new(_db, _eventDispatcher, _options.Outbox, _logger, TimeProvider.System);
 
     private async Task ActivateAsync(Subscription<TKey> subscription, TKey ownerId, CancellationToken ct)
     {
@@ -651,12 +658,19 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             unrefunded,
             incomplete);
 
+        // Through the outbox: the customer is charged (or credited), so a throwing handler must
+        // not make this call throw and invite a second upgrade.
+        var outbox = Outbox();
         foreach (var r in replaces)
-            await _eventDispatcher.DispatchAsync(new SubscriptionCancelled<TKey>(r, owner.Id), ct);
-        await _eventDispatcher.DispatchAsync(new SubscriptionCreated<TKey>(subscription, owner.Id), ct);
-        await _eventDispatcher.DispatchAsync(new SubscriptionUpgraded<TKey>(result, owner.Id), ct);
+            await outbox.RecordAsync(new SubscriptionCancelled<TKey>(r, owner.Id), $"SubscriptionCancelled:{r.Id}", ct);
+        await outbox.RecordAsync(new SubscriptionCreated<TKey>(subscription, owner.Id),
+            $"SubscriptionCreated:{subscription.Id}", ct);
+        await outbox.RecordAsync(new SubscriptionUpgraded<TKey>(result, owner.Id),
+            $"SubscriptionUpgraded:{subscription.Id}", ct);
         if (payment != null)
-            await PaymentEvents.DispatchIfFinalAsync(_eventDispatcher, payment, subscription, ct);
+            await PaymentEvents.RecordIfFinalAsync(outbox, payment, subscription, ct);
+        await PaymentEvents.DispatchAfterChargeAsync(outbox, _logger,
+            payment?.MolliePaymentId ?? $"upgrade to subscription {subscription.Id}", ct);
 
         return result;
     }

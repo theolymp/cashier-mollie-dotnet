@@ -700,11 +700,12 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 AssignOrderNumber(order);
                 await _db.SaveChangesAsync(ct);
 
-                // The payment event first: the webhook will not report this status again, and a
-                // throwing OrderProcessed handler must not cost it.
-                await PaymentEvents.DispatchIfFinalAsync(_eventDispatcher, payment, subscription, ct);
-                await _eventDispatcher.DispatchAsync(
-                    new OrderProcessed<TKey>(order.Id, item.OwnerId), ct);
+                // Through the outbox: a throwing handler is retried later instead of losing its
+                // event. The payment event first, as the webhook will not report this status again.
+                var outbox = new OutboxService<TKey>(_db, _eventDispatcher, _options.Outbox, _logger, _time);
+                await PaymentEvents.RecordIfFinalAsync(outbox, payment, subscription, ct);
+                await outbox.RecordAsync(new OrderProcessed<TKey>(order.Id, item.OwnerId), $"OrderProcessed:{order.Id}", ct);
+                await outbox.DispatchRecordedAsync(ct, afterCharge: true);
             }
             catch (Exception ex) when (ct.IsCancellationRequested && chargedPaymentId is not null && !recorded)
             {

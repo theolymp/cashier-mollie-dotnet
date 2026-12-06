@@ -4,6 +4,7 @@ using CashierMollie.Interfaces;
 using CashierMollie.Models;
 using CashierMollie.Services;
 using CashierMollie.Tests.TestHelpers;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Mollie.Api.Models.Payment.Response;
@@ -341,6 +342,54 @@ public class ManagedBillingEngineTests : IDisposable
         await _engine.ProcessDueItemsAsync();
 
         Assert.Equal(count, _dispatcher.ReceivedCalls().Count(c => c.GetArguments()[0]?.GetType() == expected));
+    }
+
+    private sealed class LaterClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    // A throwing OrderProcessed handler used to be logged and its event lost; now it is retried.
+    [Fact]
+    public async Task ProcessDueItemsAsync_AThrowingOrderProcessedHandler_GetsTheEventLater()
+    {
+        var sub = new Subscription<string>
+        {
+            OwnerId = "u1", Name = "default", Plan = "pro", MollieCustomerId = "cst_test",
+            Status = SubscriptionStatus.Active, CycleStartedAt = DateTimeOffset.UtcNow.AddDays(-30),
+        };
+        _db.Subscriptions.Add(sub);
+        await _db.SaveChangesAsync();
+        _db.Payments.Add(new Payment<string>
+        {
+            OwnerId = "u1", SubscriptionId = sub.Id, MolliePaymentId = "tr_initial", MollieMandateId = "mdt_test",
+            Status = "paid", Amount = 9.99m, Currency = "EUR",
+        });
+        _db.OrderItems.Add(new OrderItem<string>
+        {
+            SubscriptionId = sub.Id, OwnerId = "u1", Description = "Pro plan", Currency = "EUR",
+            UnitPrice = 9.99m, Quantity = 1, ProcessAt = DateTimeOffset.UtcNow.AddHours(-1),
+        });
+        await _db.SaveChangesAsync();
+        var mockPayment = Substitute.For<PaymentResponse>();
+        mockPayment.Id = "tr_recurring";
+        mockPayment.Status = "pending";
+        _mollieClient.CreateRecurringPaymentAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<decimal>(),
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
+            .Returns(mockPayment);
+        _dispatcher.DispatchAsync(Arg.Any<OrderProcessed<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("handler down")));
+
+        await _engine.ProcessDueItemsAsync();
+
+        var waiting = Assert.Single(_db.OutboxEvents.AsNoTracking(), e => e.DispatchedAt == null);
+        Assert.StartsWith("OrderProcessed:", waiting.DedupKey);
+        _dispatcher.DispatchAsync(Arg.Any<OrderProcessed<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+        Assert.Equal(1, await new OutboxService<string>(_db, _dispatcher, Options.Create(new CashierMollieOptions()),
+            NullLogger<OutboxService<string>>.Instance, new LaterClock(DateTimeOffset.UtcNow.AddHours(2))).ProcessAsync());
+        await _dispatcher.Received(2).DispatchAsync(Arg.Any<OrderProcessed<string>>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]

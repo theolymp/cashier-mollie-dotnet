@@ -1,6 +1,7 @@
 using CashierMollie.Events;
 using CashierMollie.Interfaces;
 using CashierMollie.Models;
+using Microsoft.Extensions.Logging;
 
 namespace CashierMollie.Services;
 
@@ -10,7 +11,7 @@ namespace CashierMollie.Services;
 /// status changes, so a mandate charge that Mollie answers with its final status (a card paid or
 /// declined at once) would get none: the code that stores that status dispatches it instead.
 /// </summary>
-internal static class PaymentEvents
+internal static partial class PaymentEvents
 {
     internal static Task DispatchIfFinalAsync<TKey>(ICashierEventDispatcher dispatcher, Payment<TKey> payment,
         Subscription<TKey>? subscription, CancellationToken ct) where TKey : IEquatable<TKey>
@@ -40,4 +41,25 @@ internal static class PaymentEvents
 
         return Task.CompletedTask;
     }
+
+    /// <summary>
+    /// Dispatches what <paramref name="outbox"/> recorded after a charge. Never throws (except on
+    /// cancellation): the charge is saved, and a caller seeing an exception would charge again. A
+    /// handler's exception is retried by the outbox; with the outbox off it is only logged.
+    /// </summary>
+    internal static async Task DispatchAfterChargeAsync<TKey>(OutboxService<TKey> outbox, ILogger logger,
+        string charge, CancellationToken ct) where TKey : IEquatable<TKey>
+    {
+        try
+        {
+            await outbox.DispatchRecordedAsync(ct, afterCharge: true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogEventsAfterChargeFailed(logger, charge, ex);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Charge {Charge} is recorded, but dispatching its events failed")]
+    private static partial void LogEventsAfterChargeFailed(ILogger logger, string charge, Exception ex);
 }
