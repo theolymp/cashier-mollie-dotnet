@@ -34,6 +34,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **EF Core 10.0.15 -> 10.0.16**, the December 2026 servicing release. This package does not depend
+  on the packages named in CVE-2026-128145 (GHSA-jhxf-6qff-p2jg: `System.Text.Json`,
+  `Microsoft.Bcl.Cryptography`, `System.Formats.Cbor`), directly or transitively. It does use
+  `System.Text.Json` from the shared .NET runtime, so update the runtime your application runs on
+  to 10.0.16 or 11.0.1: a package update does not do that.
 - **A throwing webhook handler no longer loses events.** The webhook records its events in an
   outbox and dispatches them after saving. A handler that throws is logged; the events after it
   in the same call are still dispatched, and the failed one is dispatched again later (one
