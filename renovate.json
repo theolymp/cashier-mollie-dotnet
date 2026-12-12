@@ -3,7 +3,9 @@
   "extends": [
     "config:recommended",
     ":semanticCommits",
-    ":dependencyDashboard"
+    ":dependencyDashboard",
+    "docker:pinDigests",
+    "helpers:pinGitHubActionDigests"
   ],
   "timezone": "Europe/Berlin",
   "schedule": [
@@ -35,6 +37,25 @@
     "automerge": true
   },
   "packageRules": [
+    {
+      "description": "Compliance B24: every Docker image (workflow service containers and docker run) carries a digest pin, and Renovate raises it. Pin and digest bumps in ONE PR, at any time and outside the concurrency limit, so a base fix does not wait behind other PRs. Merged automatically behind the same build-and-test gate as the other digest updates.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchUpdateTypes": [
+        "pin",
+        "pinDigest",
+        "digest"
+      ],
+      "groupName": "docker digests",
+      "prPriority": 10,
+      "prConcurrentLimit": 0,
+      "schedule": [
+        "at any time"
+      ],
+      "automerge": true,
+      "automergeType": "pr"
+    },
     {
       "description": "Patch and minor in one PR, merged automatically once the PR's checks are green. The gate is the build-and-test job, which runs on pull_request and blocks on the vulnerability scan, the SBOM licence verdict, the build with TreatWarningsAsErrors and every test on net10.0 and net11.0, PostgreSQL and SQL Server included -- among them the pinned wire amounts sent to Mollie. Automerge is only safe once main requires that check; see BACKLOG.md, 'Renovate and the merge gate'.",
       "matchUpdateTypes": [
