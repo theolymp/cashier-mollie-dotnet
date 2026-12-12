@@ -258,7 +258,7 @@ Not covered: a run against Mollie's test mode. The request object is verified he
 survives the wire is not, and the credential for that lives in the secret store rather than
 anywhere this repository can reach.
 
-### Dunning reads the clock directly (consumer request 2026-11-24) — built 2026-11-26, unreleased
+### Dunning reads the clock directly (consumer request 2026-11-24) — built 2026-11-26, released in 0.6.0-beta.9
 
 Done for the dunning clock (`PastDueSince`, `FailedAt`, the schedule, `HasAccess`) via a
 registered `TimeProvider`; `Tests/Services/DunningClockTests` sets it in 2000. Still on the system
@@ -271,13 +271,28 @@ both engines' cancel paths.
 ### Managed charging: open after the dunning review (2026-11-24, pre-existing)
 
 Found by the security review of Managed dunning; none of it was introduced there.
-- **Crash window — narrowed 2026-11-26, not closed:** Mollie accepts the charge, the process dies
-  before `SaveChanges`; the item is unconsumed and charged again. Since the idempotency key
-  (`ManagedBillingEngine.IdempotencyKey`, unreleased) a repeat within Mollie's one hour returns the
-  first payment, and a lost answer is retried once at once. Still open: a rerun after more than an
-  hour (default `ProcessingInterval` is exactly one hour, so a crash plus a slow restart reaches
-  it). Closing it fully needs a pending row written before the call, which is a schema question.
-- **No claim on due items — built 2026-11-30 (unreleased):** `cashier_order_items.RowVersion`
+- **Crash window — CLOSED 2026-12-12 (unreleased), without a schema change:** Mollie accepts the
+  charge, the process dies before `SaveChanges`. Within Mollie's hour the Idempotency-Key already
+  returned the first payment (released in 0.6.0-beta.9); after it, the item was charged again. Now
+  the claim save also sets `OrderItem.MolliePaymentStatus = "charging"` (existing column), and every
+  cycle charge carries `cashier_order_item = <id>-<createdAt ms>` in its Mollie metadata. A pass that
+  finds the mark on an unconsumed item first asks Mollie (`IMollieClientService.FindCustomerPaymentAsync`,
+  customer payment list, back to a day before `ProcessAt`) and records the payment it finds instead
+  of charging; if Mollie cannot be asked, the item stays due and uncharged (logged as Error). Pinned
+  by `Integration/ManagedCrashTests` (InMemory and PostgreSQL: the first instance's pass never gets
+  Mollie's answer, the keys expire, a second instance runs). Known-negative: lookup disabled, 3 of 3
+  red with two payments at Mollie. This also covers the failed-save case below. Not covered: a
+  consumer's own `IMollieClientService` without `FindCustomerPaymentAsync` (the default throws, so
+  such an item is never charged again rather than twice). Review (Sonnet, 2026-12-12), High fixed:
+  a `Local`-kind `CreatedAt` made the lookup throw on every non-UTC host (pinned by
+  `FindCustomerPaymentAsync_ReadsALocalKindCreationTime`, red under TZ=Europe/Berlin before);
+  Medium fixed: a recovered charge records the amount Mollie holds, not one recomputed after a
+  reprice (`ARecoveredChargeIsRecordedWithTheAmountMollieHolds`, red before). Open from it: a
+  lookup that fails for good (custom client, deleted customer) only logs an Error on every pass and
+  dispatches no event; the paging has no page cap; the reserved key is not stripped from a
+  `ChargeBuilder` charge's metadata; an item interrupted under 0.6.0-beta.9 or earlier carries no
+  mark, so it is still charged again after Mollie's hour (transition only).
+- **No claim on due items — built 2026-11-30, released in 0.6.0-beta.9:** `cashier_order_items.RowVersion`
   (additive, default 0) is the claim; the item is saved before the Mollie call, and the instance
   whose save conflicts skips it without calling Mollie. Pinned by `Integration/ManagedClaimTests`
   (InMemory and PostgreSQL; sabotage without the claim: 2 Mollie calls, red). An instance that

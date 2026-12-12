@@ -207,6 +207,7 @@ public sealed class FakeMollieClient : IMollieClientService
             if (key != null && _idempotentPayments.TryGetValue(key, out var earlier))
                 return Task.FromResult(earlier);
             var payment = NewPayment(customerId, amount, currency, description, "first", "open");
+            payment.Metadata = Services.MetadataJson.Serialise(metadata);
             payment.Links.Checkout = new UrlLink { Href = new Uri(CheckoutBase, payment.Id).ToString(), Type = "text/html" };
             if (key != null)
                 _idempotentPayments[key] = payment;
@@ -229,6 +230,7 @@ public sealed class FakeMollieClient : IMollieClientService
                 return Task.FromResult(earlier);
             var payment = NewPayment(customerId, amount, currency, description, "recurring", "pending");
             payment.MandateId = mandateId;
+            payment.Metadata = Services.MetadataJson.Serialise(metadata);
             if (key != null)
                 _idempotentPayments[key] = payment;
             return Task.FromResult(payment);
@@ -240,6 +242,33 @@ public sealed class FakeMollieClient : IMollieClientService
     {
         lock (_gate)
             return Task.FromResult(RequirePayment(paymentId));
+    }
+
+    /// <inheritdoc />
+    public Task<PaymentResponse?> FindCustomerPaymentAsync(string customerId, string key, string value,
+        DateTimeOffset createdSince, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            RequireCustomer(customerId);
+            var found = _payments.Values
+                .Where(p => p.CustomerId == customerId && p.CreatedAt >= createdSince.UtcDateTime)
+                .Where(p => Services.MetadataJson.TryDeserialise(p.Metadata, out var m)
+                    && m is not null && m.TryGetValue(key, out var v) && v == value)
+                .OrderByDescending(p => p.CreatedAt)
+                .FirstOrDefault();
+            return Task.FromResult(found);
+        }
+    }
+
+    /// <summary>
+    /// Forgets every Idempotency-Key, as Mollie does after an hour: a repeat with the same key then
+    /// creates a second payment.
+    /// </summary>
+    public void ForgetIdempotencyKeys()
+    {
+        lock (_gate)
+            _idempotentPayments.Clear();
     }
 
     /// <inheritdoc />

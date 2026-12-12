@@ -26,6 +26,35 @@ public class MollieClientServiceTests
     }
 
     [Fact]
+    public async Task FindCustomerPaymentAsync_ReadsALocalKindCreationTime()
+    {
+        // A Local DateTime with a zero offset throws in DateTimeOffset's constructor on any host
+        // not on UTC; the lookup then failed on every pass and the item was never charged.
+        var local = DateTime.SpecifyKind(DateTime.Now.AddMinutes(-5), DateTimeKind.Local);
+        var other = Substitute.For<PaymentResponse>();
+        other.Id = "tr_other";
+        other.CreatedAt = local;
+        other.Metadata = """{"cashier_order_item":"6-1"}""";
+        var match = Substitute.For<PaymentResponse>();
+        match.Id = "tr_match";
+        match.CreatedAt = local;
+        match.Metadata = """{"cashier_order_item":"7-1","tenant":"acme"}""";
+        _customerClient.GetCustomerPaymentListAsync(default!, default, default, default, default, default)
+            .ReturnsForAnyArgs(new Mollie.Api.Models.List.Response.ListResponse<PaymentResponse>
+            {
+                Count = 2, Items = [other, match], Links = null!,
+            });
+
+        var found = await _sut.FindCustomerPaymentAsync("cst_1", "cashier_order_item", "7-1",
+            DateTimeOffset.UtcNow.AddDays(-1));
+        var none = await _sut.FindCustomerPaymentAsync("cst_1", "cashier_order_item", "8-1",
+            DateTimeOffset.UtcNow.AddDays(-1));
+
+        Assert.Equal("tr_match", found?.Id);
+        Assert.Null(none);
+    }
+
+    [Fact]
     public async Task CreateCustomerAsync_DelegatesToClient()
     {
         // Use NSubstitute mock to avoid required member issues
