@@ -942,7 +942,23 @@ tag was enough (attempt 3 of that run published; attempt 2 was cancelled), so no
 spent. When checking such a name from outside, a 404 on the profile page means "no such account"
 only because a profile without packages still returns 200.
 
-### Renovate and the merge gate: config in the repository, both GitHub halves open (2026-11-12)
+### Dependency updates: Dependabot, plus a monthly check of the service images (2026-12-12)
+
+Renovate never ran here (no app installed, no PR, no dashboard). Root decided on Dependabot instead
+(option C, 2026-12-12): built into GitHub, no external app. `renovate.json` is removed;
+`.github/dependabot.yml` updates GitHub Actions (pinned by SHA) and NuGet weekly, grouped, with
+majors as single PRs and EF Core/Npgsql/Pkcs held below 11 (ADR-0016). Dependabot does **not** merge
+on its own: its PRs pass the same `build-and-test` gate and are merged by hand.
+
+Dependabot does not update service-container images in workflows (compliance B24). That gap is
+`.github/workflows/image-digests.yml`: monthly and on demand, it compares every pinned
+`name:tag@sha256:` with the registry and opens one issue on a difference; an unreadable digest fails
+the run. **GitHub disables scheduled workflows after 60 days without repository activity (B19).**
+A quiet stretch of two months therefore silently stops the image check, and `ci.yml`'s weekly
+run with it; `schedule-liveness.sh` watches only the latter. Re-enable under Actions and record the
+date here.
+
+### The merge gate (2026-11-12; Renovate history below)
 
 `renovate.json` exists since 2026-11-12 and validates (`renovate-config-validator --strict`).
 **It does nothing yet, measured:** this repository lives on GitHub, the fleet's Renovate does not
@@ -991,8 +1007,7 @@ Evidence, from PR #1 (a deliberately failing test, closed unmerged, branch delet
 queued"* while the run was pending, and *"... is failing"* once it was red. The known positive is
 the pull request that carried this paragraph: green, and merged.
 
-Still open, maintainer only: install the Renovate GitHub app for this repository (step 2 above).
-Until then nothing updates itself.
+Superseded 2026-12-12: no Renovate app; Dependabot instead (section above).
 
 ### Absolute build paths: removed from the artifact, still live in published images (2026-11-08)
 

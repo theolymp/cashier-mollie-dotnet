@@ -1,0 +1,62 @@
+# Dependabot does not update service-container images in workflows, so this checks them: every
+# `name:tag@sha256:...` in .github/workflows/*.yml is compared with the digest the registry now
+# serves for the tag. A difference opens ONE issue (none if one is already open). A digest that
+# cannot be read fails the run: unknown is not "current".
+# GitHub disables scheduled workflows after 60 days without repository activity (see BACKLOG).
+name: image-digests
+
+on:
+  schedule:
+    - cron: "23 5 1 * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fetch the workflows (public repository, no token)
+        run: |
+          git init -q repo
+          git -C repo fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}" "${GITHUB_SHA}"
+          git -C repo checkout -q FETCH_HEAD
+
+      - name: Compare pinned digests with the registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          cd repo
+          refs=$(grep -hoE '[a-z0-9.-]+(/[a-z0-9._-]+)*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}' .github/workflows/*.yml | sort -u)
+          if [ -z "$refs" ]; then echo "::error::no pinned image found"; exit 1; fi
+          stale=""; unreadable=0; checked=0
+          for ref in $refs; do
+            image="${ref%@*}"; pinned="${ref#*@}"
+            current=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' 2>/dev/null \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])' 2>/dev/null)
+            if [[ ! "$current" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::cannot read the digest of $image"; unreadable=1; continue
+            fi
+            checked=$((checked+1))
+            if [ "$current" = "$pinned" ]; then
+              echo "current: $image $pinned"
+            else
+              echo "::warning::outdated: $image pinned $pinned, registry $current"
+              stale+="- \`$image\`: pinned \`$pinned\`, registry now \`$current\`"$'\n'
+            fi
+          done
+          echo "checked $checked image(s)"
+          if [ -n "$stale" ]; then
+            title="Pinned image digests are outdated"
+            open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number --jq 'length')
+            if [ "$open" = "0" ]; then
+              printf 'The registry serves a newer digest for these pinned images (ref %s):\n\n%s\nUpdate the pins in .github/workflows/ and close this issue.\n' \
+                "$GITHUB_REF_NAME" "$stale" > body.md
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file body.md
+            else
+              echo "an issue is already open; none added"
+            fi
+          fi
+          exit $unreadable
