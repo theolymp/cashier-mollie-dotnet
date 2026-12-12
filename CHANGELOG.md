@@ -48,7 +48,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
-- **EF Core 10.0.15 -> 10.0.16**, the December 2026 servicing release. This package does not depend
+- **EF Core 10.0.15 -> 10.0.16**, the December 2026 servicing release. **Consumers need EF Core
+  10.0.16 or later** (the package now depends on `Microsoft.EntityFrameworkCore.Relational` >= 10.0.16;
+  a consumer that references 10.0.15 directly gets NU1605, package downgrade, an error by default). This package does not depend
   on the packages named in CVE-2026-128145 (GHSA-jhxf-6qff-p2jg: `System.Text.Json`,
   `Microsoft.Bcl.Cryptography`, `System.Formats.Cbor`), directly or transitively. It does use
   `System.Text.Json` from the shared .NET runtime, so update the runtime your application runs on
