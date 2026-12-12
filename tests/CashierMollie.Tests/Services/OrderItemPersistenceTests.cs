@@ -155,8 +155,13 @@ public class OrderItemPersistenceTests : IDisposable
             Arg.Any<CancellationToken>());
     }
 
+    // Every Managed charge carries its item reference, which is how a pass after a crash finds
+    // the payment at Mollie; nothing of the consumer's goes with it here.
+    private static bool OnlyTheChargeReference(IReadOnlyDictionary<string, string>? metadata) =>
+        metadata is { Count: 1 } && metadata.ContainsKey(ManagedBillingEngine<string>.ChargeMetadataKey);
+
     [Fact]
-    public async Task KnownNegative_AnItemWithoutMetadataSendsNone()
+    public async Task KnownNegative_AnItemWithoutMetadataSendsOnlyTheChargeReference()
     {
         await SeedBillableSubscriptionAsync();
 
@@ -164,7 +169,7 @@ public class OrderItemPersistenceTests : IDisposable
 
         await _mollie.Received(1).CreateRecurringPaymentAsync(
             "cst_test", "mdt_test", UnitPrice, "EUR", Arg.Any<string>(), Arg.Any<string>(),
-            null, Arg.Any<CancellationToken>());
+            Arg.Is<IReadOnlyDictionary<string, string>?>(m => OnlyTheChargeReference(m)), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -190,7 +195,7 @@ public class OrderItemPersistenceTests : IDisposable
 
         await _mollie.Received(1).CreateRecurringPaymentAsync(
             "cst_test", "mdt_test", UnitPrice, "EUR", Arg.Any<string>(), Arg.Any<string>(),
-            null, Arg.Any<CancellationToken>());
+            Arg.Is<IReadOnlyDictionary<string, string>?>(m => OnlyTheChargeReference(m)), Arg.Any<CancellationToken>());
         Assert.NotNull((await ChargedItemAsync()).ProcessedAt);
     }
 

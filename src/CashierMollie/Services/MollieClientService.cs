@@ -98,6 +98,45 @@ public class MollieClientService : IMollieClientService
     public Task<PaymentResponse> GetPaymentAsync(string paymentId, CancellationToken ct)
         => _paymentClient.GetPaymentAsync(paymentId, cancellationToken: ct);
 
+    /// <inheritdoc />
+    public async Task<PaymentResponse?> FindCustomerPaymentAsync(string customerId, string key, string value,
+        DateTimeOffset createdSince, CancellationToken ct = default)
+    {
+        // Newest first, so paging stops at the first payment older than the bound.
+        string? from = null;
+        while (true)
+        {
+            var page = await _customerClient.GetCustomerPaymentListAsync(customerId, from, 250, cancellationToken: ct);
+            var items = page.Items ?? [];
+            foreach (var payment in items)
+            {
+                // UTC whatever kind the deserialiser gave it: a Local DateTime with a zero offset throws.
+                if (payment.CreatedAt is { } created)
+                {
+                    var utc = created.Kind == DateTimeKind.Local
+                        ? created.ToUniversalTime()
+                        : DateTime.SpecifyKind(created, DateTimeKind.Utc);
+                    if (new DateTimeOffset(utc, TimeSpan.Zero) < createdSince)
+                        return null;
+                }
+                if (MetadataJson.TryDeserialise(payment.Metadata, out var metadata)
+                    && metadata is not null && metadata.TryGetValue(key, out var found) && found == value)
+                {
+                    return payment;
+                }
+            }
+
+            // The next page starts at the payment after this page's last one; Mollie names it in
+            // the next link only, so a page without one is the last.
+            if (items.Count == 0 || page.Links?.Next is null)
+                return null;
+            var next = new Uri(page.Links.Next.Href);
+            from = System.Web.HttpUtility.ParseQueryString(next.Query)["from"];
+            if (string.IsNullOrEmpty(from))
+                return null;
+        }
+    }
+
     public async Task<SubscriptionResponse> CreateSubscriptionAsync(string customerId, decimal amount,
         string currency, string interval, string description, string webhookUrl, string? mandateId,
         IReadOnlyDictionary<string, string>? metadata, DateTimeOffset? startDate, CancellationToken ct)

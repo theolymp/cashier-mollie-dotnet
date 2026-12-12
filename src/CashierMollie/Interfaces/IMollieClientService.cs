@@ -78,4 +78,17 @@ public interface IMollieClientService
     /// <summary>Gets refund details.</summary>
     Task<RefundResponse> GetRefundAsync(string paymentId, string refundId,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Finds the newest payment of a customer whose metadata has <paramref name="key"/> set to
+    /// <paramref name="value"/>, among the payments created at or after <paramref name="createdSince"/>;
+    /// null if there is none. The Managed engine uses it after a crash between a charge and its
+    /// save, when the Idempotency-Key may have expired: it records the payment it finds instead of
+    /// charging again. The default throws <see cref="NotSupportedException"/>, and the engine then
+    /// leaves that item uncharged rather than risk a second charge.
+    /// </summary>
+    Task<PaymentResponse?> FindCustomerPaymentAsync(string customerId, string key, string value,
+        DateTimeOffset createdSince, CancellationToken ct = default) =>
+        throw new NotSupportedException(
+            $"{GetType().Name} cannot list a customer's payments; implement FindCustomerPaymentAsync.");
 }

@@ -74,6 +74,7 @@ CashierMollie provides a fluent, expressive API for managing [Mollie](https://ww
 - **Subscription lifecycle** -- create, cancel, resume, and swap subscriptions with a fluent API
 - **Dual billing engine** -- `MollieNative` (default), where Mollie charges a priced subscription every calendar month, with upgrades credited pro rata and downgrades at the end of the paid cycle; or a self-managed billing cycle (`Managed`) with background processing -- see [Billing Engines](#billing-engines)
 - **First payment flow** -- automatic mandate creation via Mollie checkout or direct mandate-based activation
+- **Proration of a swap: rejected, by decision.** `WithProration()` and `SwapOptions { Prorate = true }` throw `NotSupportedException` on both engines; they stay in the API only so that code relying on them fails loudly instead of being charged the full price in silence. A swap takes effect at the next cycle. The one pro-rata credit this library computes is the upgrade's: `UpgradeAsync` (`MollieNative`) credits the unused days of the subscriptions it replaces
 - **Trial periods** -- built-in support for trial days
 - **Grace periods** -- cancelled subscriptions remain active until the billing period ends
 - **Quantity management** -- update, increment, and decrement `Subscription.Quantity`. ⚠️ **Not seat-based billing**: no billing path reads that field, so changing it does not change what is charged
@@ -1345,7 +1346,8 @@ CashierMollie covers the full subscription lifecycle, dual billing engines, coup
 - [ ] **Invoice generation** -- built-in HTML/PDF invoice renderer
 - [x] **Plan pricing resolution** -- `IPlanPriceResolver<TKey>`, configurable by default, for `MollieNative` (0.6.0). `Managed` still charges what the consumer puts on the order item
 - [x] **Recurring billing on `MollieNative`** -- priced subscriptions are registered at Mollie and charged every cycle (0.6.0). Up to 0.5.0 nothing recurring was charged
-- [ ] **Metadata on recurring charges** -- order items carry no metadata, so only the first payment takes it to Mollie
+- [x] **Metadata on recurring charges** -- on `Managed`, a subscription's metadata is stored on its order items and sent with every cycle charge, together with the reserved key `cashier_order_item` (`ManagedBillingEngine<TKey>.ChargeMetadataKey`), the item's reference that a pass after a crash uses to find an existing charge at Mollie. On `MollieNative` only the first payment takes it
+- [ ] **Proration** -- rejected, by decision: `WithProration()` and `SwapOptions.Prorate` throw `NotSupportedException`. Use `UpgradeAsync` for an immediate change with credit
 - [x] **Payment default on `MollieNative`** -- a failed cycle locks the subscription (`past_due`), `PayOutstandingAsync` settles it with a new mandate (0.6.0)
 - [x] **Dunning on `MollieNative`** -- reminders, an access grace period and cancellation at Mollie, no automatic re-debit (0.6.0, off by default)
 - [x] **Dunning on `Managed`** -- charges recorded as payments, `past_due` on failure, `PayOutstandingAsync`, no more unlimited retries (0.6.0-beta.8)

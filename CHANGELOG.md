@@ -6,7 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.6.0-beta.10] - 2026-12-12
+
 ### Fixed
+
+- **A Managed cycle charge interrupted after Mollie accepted it is no longer charged again an hour
+  later.** If the process stopped between Mollie's answer and the save, the item stayed due; the
+  Idempotency-Key covered a repeat within Mollie's hour only, after that the customer was charged
+  twice. The claim now marks the item as being charged (`MolliePaymentStatus = "charging"`, an
+  existing column: no migration), and the next pass that finds the mark looks the payment up at
+  Mollie and records it instead of charging. If Mollie cannot be asked, the item waits for the next
+  pass. Every Managed cycle charge now carries the reserved metadata key `cashier_order_item`
+  (`ManagedBillingEngine<TKey>.ChargeMetadataKey`) for this lookup; a consumer key of the same name
+  is overwritten in what is sent to Mollie, not in the stored item. A recovered charge is recorded
+  with the amount Mollie holds. An item interrupted under an earlier version carries no mark and is
+  not covered.
 
 - **A mandate charge that Mollie answers as `paid` or `failed` at once now dispatches
   `OrderPaymentPaid` or `OrderPaymentFailed`.** The webhook reports a status only when it changes,
@@ -47,6 +61,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   least once. `Outbox:Enabled = false` restores the old behaviour.
 
 ### Added
+
+- **`IMollieClientService.FindCustomerPaymentAsync`**, a default interface member: finds a customer's
+  payment by a metadata value. Your own `IMollieClientService` keeps compiling; without an
+  implementation, an interrupted Managed charge is left uncharged instead of looked up.
+- **`FakeMollieClient` stores payment metadata** and gains `ForgetIdempotencyKeys()`, which acts as
+  Mollie's one-hour window passing.
 
 - **`IChargeBuilder.WithIdempotencyKey(key)`.** Sent to Mollie as Idempotency-Key, bound to payer,
   amount and currency. A repeated `CreateAsync` with the same key within Mollie's hour returns the

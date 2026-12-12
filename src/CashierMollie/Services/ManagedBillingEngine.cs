@@ -517,13 +517,61 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 // The claim: the item is saved before it is charged, and its RowVersion makes that
                 // save fail for every instance but the first that loaded the same version. The
                 // others stop here, without a call to Mollie.
+                //
+                // The claim also marks the item as being charged. A pass that finds the mark on an
+                // unconsumed item knows an earlier pass stopped after the claim -- a crash, a lost
+                // answer, a failed save -- and may have charged. The Idempotency-Key covers a repeat
+                // within Mollie's hour only, so that pass first looks for the payment at Mollie by the
+                // reference the charge carries in its metadata, and records what it finds instead
+                // of charging again.
+                bool interrupted = item.MolliePaymentStatus == ChargingStatus && item.MolliePaymentId is null;
+                item.MolliePaymentStatus = ChargingStatus;
                 if (!await TryClaimAsync(item, ct))
                 {
                     LogItemClaimedElsewhere(item.Id);
                     continue;
                 }
 
+                var chargeMetadata = new Dictionary<string, string>(metadata ?? new Dictionary<string, string>())
+                {
+                    [ChargeMetadataKey] = ChargeReference(item),
+                };
+
+                PaymentResponse? recovered = null;
+                if (interrupted)
+                {
+                    try
+                    {
+                        recovered = await _mollieClient.FindCustomerPaymentAsync(customerId, ChargeMetadataKey,
+                            ChargeReference(item), item.ProcessAt!.Value.AddDays(-1), ct);
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    {
+                        // Without an answer the item stays marked and uncharged: a second charge is
+                        // worse than a late one, and the next pass asks again.
+                        LogInterruptedChargeUnresolved(item.Id, ex);
+                        continue;
+                    }
+
+                    if (recovered is not null)
+                        LogInterruptedChargeFound(item.Id, recovered.Id);
+                }
+
                 PaymentResponse molliePayment;
+                if (recovered is not null)
+                {
+                    molliePayment = recovered;
+
+                    // What Mollie holds is what was charged; the price or coupon may have changed
+                    // since the interrupted pass computed it.
+                    if (decimal.TryParse(recovered.Amount?.Value, System.Globalization.NumberStyles.Number,
+                            System.Globalization.CultureInfo.InvariantCulture, out var held) && held != net)
+                    {
+                        LogRecoveredAmountDiffers(item.Id, recovered.Id, held, net);
+                        net = held;
+                    }
+                }
+                else
                 try
                 {
                     using (MollieIdempotency.Use(IdempotencyKey(item, customerId, mandateId, gross)))
@@ -533,7 +581,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                             molliePayment = await _mollieClient.CreateRecurringPaymentAsync(
                                 customerId, mandateId, net,
                                 item.Currency, item.Description,
-                                _options.EffectiveWebhookUrl, metadata, ct);
+                                _options.EffectiveWebhookUrl, chargeMetadata, ct);
                         }
                         catch (Exception ex) when (!ct.IsCancellationRequested && IsTransient(ex))
                         {
@@ -543,7 +591,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                             molliePayment = await _mollieClient.CreateRecurringPaymentAsync(
                                 customerId, mandateId, net,
                                 item.Currency, item.Description,
-                                _options.EffectiveWebhookUrl, metadata, ct);
+                                _options.EffectiveWebhookUrl, chargeMetadata, ct);
                         }
                     }
                 }
@@ -825,6 +873,28 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 new SubscriptionPastDue<TKey>(subscription, failed, item.OwnerId) { NeverPaid = neverPaid }, ct);
         }
     }
+
+    /// <summary>Order item status from its claim until the charge is recorded.</summary>
+    internal const string ChargingStatus = "charging";
+
+    /// <summary>Metadata key every Managed cycle charge carries at Mollie; reserved.</summary>
+    public const string ChargeMetadataKey = "cashier_order_item";
+
+    /// <summary>The item's reference in <see cref="ChargeMetadataKey"/>: id and creation time, as in the Idempotency-Key.</summary>
+    internal static string ChargeReference(OrderItem<TKey> item) => string.Create(
+        System.Globalization.CultureInfo.InvariantCulture, $"{item.Id}-{item.CreatedAt.ToUnixTimeMilliseconds()}");
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Order item {OrderItemId}: an earlier charge was interrupted and Mollie holds its payment {PaymentId}; recording it instead of charging again")]
+    private partial void LogInterruptedChargeFound(long orderItemId, string paymentId);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Order item {OrderItemId}: recovered payment {PaymentId} holds {Held}, not the {Computed} computed now; recording what Mollie holds")]
+    private partial void LogRecoveredAmountDiffers(long orderItemId, string paymentId, decimal held, decimal computed);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Order item {OrderItemId}: an earlier charge was interrupted and Mollie could not be asked whether it went through; not charging it now")]
+    private partial void LogInterruptedChargeUnresolved(long orderItemId, Exception ex);
 
     /// <summary>Prefix of the payment id recorded for a charge Mollie refused to create.</summary>
     internal const string RefusedChargePrefix = "refused_";
