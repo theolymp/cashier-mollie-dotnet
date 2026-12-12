@@ -102,7 +102,7 @@ jobs:
           --health-retries 20
 
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The SDK still comes from global.json alone. The second line installs only what the net10.0
       # half of the test matrix needs to RUN: the library and its tests target net10.0 and net11.0,
@@ -235,7 +235,7 @@ jobs:
       # api.nuget.org, so it granted a scope this job never used.
       contents: read
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup .NET
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
