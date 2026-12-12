@@ -50,7 +50,7 @@ env:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     # Spelled out rather than inherited, because one step reads the Actions API: the workflow's
     # own state, to tell a live weekly timer from a dead one. `actions: read` is what that needs,
@@ -72,7 +72,7 @@ jobs:
     # secret store, where they would only make the workflow harder to read.
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
         env:
           POSTGRES_PASSWORD: ci
         ports:
@@ -84,7 +84,7 @@ jobs:
           --health-retries 5
 
       mssql:
-        image: mcr.microsoft.com/mssql/server:2022-latest
+        image: mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04@sha256:4402d880dd4c34bfa7d8705e56a86cd6c88da80a1f6bbbe741f999e76264a090
         env:
           ACCEPT_EULA: "Y"
           MSSQL_SA_PASSWORD: Cashier_ci_pw1
@@ -102,7 +102,7 @@ jobs:
           --health-retries 20
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # The SDK still comes from global.json alone. The second line installs only what the net10.0
       # half of the test matrix needs to RUN: the library and its tests target net10.0 and net11.0,
@@ -111,7 +111,7 @@ jobs:
       # compiler and cannot repeat 2026-07-27. The publish job does not need it: packing compiles
       # for net10.0 without running anything on it.
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           global-json-file: global.json
           dotnet-version: '10.0.x'
@@ -137,7 +137,7 @@ jobs:
 
       - name: Upload SBOM
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sbom-${{ github.sha }}
           path: sbom/
@@ -221,7 +221,7 @@ jobs:
   # configured produced a green run that published nothing at all.
   publish:
     needs: build-and-test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: startsWith(github.ref, 'refs/tags/v')
     # Not decoration. The environment is where a required reviewer is attached, which turns "only
     # publish after a go-ahead" from a convention into something the runner enforces -- and a
@@ -235,10 +235,10 @@ jobs:
       # api.nuget.org, so it granted a scope this job never used.
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           global-json-file: global.json
 
@@ -269,7 +269,7 @@ jobs:
       # slow build.
       - name: NuGet login (OIDC)
         id: login
-        uses: NuGet/login@v1
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           # The nuget.org PROFILE NAME, not the e-mail address. An environment secret rather than
           # a literal so the account it publishes as is not readable from a public workflow.
