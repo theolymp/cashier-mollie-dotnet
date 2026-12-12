@@ -38,12 +38,3 @@ updates:
         update-types: [version-update:semver-major]
       - dependency-name: "System.Security.Cryptography.Pkcs"
         update-types: [version-update:semver-major]
-
-  # TEMPORARY known-negative (2026-12-12), removed right after the test: a deliberately stale pin on
-  # the throwaway branch test/stale-pins must produce a Dependabot PR against that branch.
-  - package-ecosystem: github-actions
-    directory: /
-    target-branch: test/stale-pins
-    schedule:
-      interval: daily
-    labels: [dependencies]
