@@ -942,6 +942,17 @@ tag was enough (attempt 3 of that run published; attempt 2 was cancelled), so no
 spent. When checking such a name from outside, a 404 on the profile page means "no such account"
 only because a profile without packages still returns 200.
 
+### Mollie.Api 5: its own step, not part of a beta (Root 2026-12-12)
+
+Dependabot PR #55 (4.20.0 -> 5.1.1) does not compile (run 49003279321). The breaks, measured from
+its errors: every client call returns `MollieResult<T>` instead of the response (16x payments, 8x
+subscriptions, 8x refunds, 8x list `.Links`); `Amount` takes `decimal` where we parse strings (12x
+CS1503, 8x `CultureInfo` overloads); dates are `DateOnly?` (8x); new `required` members in
+`FakeMollieClient`. Every amount this library sends goes through these types, so the step needs the
+pinned wire-amount tests green **unchanged**, a CHANGELOG entry for consumers (the public
+`IMollieClientService` returns Mollie.Api types, so this is a breaking change for anyone who
+implements or calls it), and a version of its own. PR #55 stays open as the tracker.
+
 ### Dependency updates: Dependabot, plus a monthly check of the service images (2026-12-12)
 
 Renovate never ran here (no app installed, no PR, no dashboard). Root decided on Dependabot instead
