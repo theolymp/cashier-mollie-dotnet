@@ -1,0 +1,49 @@
+# Dependency updates, built into GitHub: no external app (Root's decision C, 2026-12-12).
+# Dependabot does NOT update the service-container images in the workflows; image-digests.yml checks those.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: saturday
+      timezone: Europe/Berlin
+    labels: [dependencies]
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+      day: saturday
+      timezone: Europe/Berlin
+    labels: [dependencies]
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # Patch and minor in one PR; majors stay one PR each, for review (Mollie.Api 5 touches every amount sent).
+      nuget-non-major:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # EF Core, Npgsql and the Pkcs CVE pin stay on 10.x (ADR-0016): the PostgreSQL provider has no
+      # stable 11. Lift together once Npgsql 11 is GA.
+      - dependency-name: "Microsoft.EntityFrameworkCore*"
+        update-types: [version-update:semver-major]
+      - dependency-name: "Npgsql*"
+        update-types: [version-update:semver-major]
+      - dependency-name: "System.Security.Cryptography.Pkcs"
+        update-types: [version-update:semver-major]
+
+  # TEMPORARY known-negative (2026-12-12), removed right after the test: a deliberately stale pin on
+  # the throwaway branch test/stale-pins must produce a Dependabot PR against that branch.
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: test/stale-pins
+    schedule:
+      interval: daily
+    labels: [dependencies]
