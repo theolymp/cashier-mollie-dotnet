@@ -299,19 +299,83 @@ public sealed class OutboxTests
         await using (var db = _shared.NewContext(new FailChargebackSave()))
             await Assert.ThrowsAsync<DbUpdateException>(() => Webhook(db).HandlePaymentAsync("tr_first"));
 
-        // The subscription was activated and saved: its event is kept, due now. The chargeback's
-        // save failed, so its event is not.
-        var row = Assert.Single(await RowsAsync());
-        Assert.Equal("SubscriptionCreated:" + subscriptionId, row.DedupKey);
-        Assert.Null(row.LockedUntil);
-        Assert.Null(row.DispatchedAt);
+        // The status change and the activation were saved, with their events: all three are kept,
+        // due now. The chargeback's save failed, so its event is not.
+        var rows = await RowsAsync();
+        Assert.Equal(["FirstPaymentPaid", "OrderPaymentPaid", "SubscriptionCreated"],
+            rows.Select(r => r.DedupKey.Split(':')[0]).Order(StringComparer.Ordinal));
+        Assert.All(rows, r => Assert.Null(r.LockedUntil));
+        Assert.All(rows, r => Assert.Null(r.DispatchedAt));
         await using (var db = _newContext())
             Assert.Equal(0m, (await db.Payments.SingleAsync()).AmountChargedBack);
 
         await using (var db = _newContext())
-            Assert.Equal(1, await Outbox(db).ProcessAsync());
+            Assert.Equal(3, await Outbox(db).ProcessAsync());
         await _events.Received(1).DispatchAsync(
             Arg.Is<SubscriptionCreated<string>>(e => e.Subscription.Id == subscriptionId), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task TheStoredEventReportsTheStateTheLiveDispatchReported()
+    {
+        // The status events are stored with the status save, before the subscription is registered
+        // at Mollie; the row is refreshed before dispatch, so a redelivery reports the same state.
+        var (subscriptionId, paymentId) = await SeedFirstPaymentAsync();
+
+        await using (var db = _newContext())
+            await Webhook(db).HandlePaymentAsync("tr_first");
+
+        var row = Assert.Single(await RowsAsync(), r => r.DedupKey == "OrderPaymentPaid:" + paymentId);
+        using var stored = System.Text.Json.JsonDocument.Parse(row.Payload);
+        var storedSubscription = stored.RootElement.GetProperty("Subscription");
+        var storedPayment = stored.RootElement.GetProperty("Payment");
+        await using var verify = _newContext();
+        var subscription = await verify.Subscriptions.SingleAsync(s => s.Id == subscriptionId);
+        var payment = await verify.Payments.SingleAsync(p => p.Id == paymentId);
+        Assert.Equal("active", storedSubscription.GetProperty("Status").GetString());
+        // Saved after the event was first stored: only a refreshed row carries these.
+        Assert.Equal(subscription.RowVersion, storedSubscription.GetProperty("RowVersion").GetUInt32());
+        Assert.Equal(payment.UpdatedAt, storedPayment.GetProperty("UpdatedAt").GetDateTimeOffset());
+    }
+
+    /// <summary>Lets the first save through and fails every later one: the process "stops" after it.</summary>
+    private sealed class StopAfterFirstSave : SaveChangesInterceptor
+    {
+        private int _saves;
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default) =>
+            ++_saves > 1 ? throw new DbUpdateException("process stopped") : ValueTask.FromResult(result);
+    }
+
+    [Fact]
+    public async Task AStopRightAfterTheStatusSave_LosesNoPaymentEvent()
+    {
+        // Mollie's repeat of the webhook finds the status stored and records nothing, so the events
+        // of the status change must be stored in that same save. Before 2026-12-13 they were stored
+        // in a later one, and a stop between the two lost OrderPaymentPaid and FirstPaymentPaid.
+        var (subscriptionId, paymentId) = await SeedFirstPaymentAsync();
+
+        await using (var db = _shared.NewContext(new StopAfterFirstSave()))
+            await Assert.ThrowsAnyAsync<Exception>(() => Webhook(db).HandlePaymentAsync("tr_first"));
+
+        // Mollie retries: nothing new.
+        await using (var db = _newContext())
+            await Webhook(db).HandlePaymentAsync("tr_first");
+        await _events.DidNotReceive().DispatchAsync(Arg.Any<OrderPaymentPaid<string>>(), Arg.Any<CancellationToken>());
+
+        // The outbox delivers them once the stopped call's lease runs out.
+        _clock.Now += TimeSpan.FromHours(1); // past the 5-minute lease
+        await using (var db = _newContext())
+            Assert.Equal(3, await Outbox(db).ProcessAsync());
+        await _events.Received(1).DispatchAsync(
+            Arg.Is<OrderPaymentPaid<string>>(e => e.Payment.Id == paymentId), Arg.Any<CancellationToken>());
+        await _events.Received(1).DispatchAsync(
+            Arg.Is<FirstPaymentPaid<string>>(e => e.Payment.Id == paymentId), Arg.Any<CancellationToken>());
+        await _events.Received(1).DispatchAsync(
+            Arg.Is<SubscriptionCreated<string>>(e => e.Subscription.Id == subscriptionId), Arg.Any<CancellationToken>());
+        await using (var db = _newContext())
+            Assert.Equal(SubscriptionStatus.Active, (await db.Subscriptions.SingleAsync()).Status);
     }
 
     [Fact]

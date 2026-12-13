@@ -182,6 +182,19 @@ public partial class OutboxService<TKey> where TKey : IEquatable<TKey>
         if (recorded.Count == 0)
             return;
 
+        // A row stored with an earlier save of this call holds the state of that save; the event
+        // dispatched below holds the state now. Stored again as dispatched, so a redelivery
+        // reports what the live dispatch did, and its lease starts now, not at that earlier save.
+        var leaseUntil = _time.GetUtcNow() + Lease;
+        foreach (var r in recorded)
+        {
+            var type = r.Event.GetType();
+            var payload = JsonSerializer.Serialize(r.Event, type, Json);
+            if (r.Row!.Payload != payload)
+                r.Row.Payload = payload;
+            r.Row.LockedUntil = leaseUntil;
+        }
+
         // Not cancelled with the request: the state these events report is already saved.
         try
         {

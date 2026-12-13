@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **A webhook that stopped right after saving the payment's new status no longer loses its
+  events.** `OrderPaymentPaid`, `OrderPaymentFailed`, `FirstPaymentPaid`, `FirstPaymentFailed` and
+  `SubscriptionCreated` were stored in a later save; Mollie's repeat of the webhook found the
+  status already stored and recorded nothing. They are now stored in the same save as the status,
+  and the activation of a pending subscription goes into that save too (before, a failed
+  activation save left the subscription pending for good, as the repeat saw nothing new). Events
+  of one call are now dispatched in this order: those of the status change first, then
+  `SubscriptionPastDue`/`SubscriptionPaymentRecovered`, then `ChargebackReceived`. An outbox row
+  stored earlier in the call is refreshed before dispatch, so a redelivery reports the same state as
+  the live dispatch did.
+
 ### Added
 
 - **`ChargeLookupFailed<TKey>` event and the option `ChargeLookupMaxAttempts` (default 24).** When a

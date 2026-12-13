@@ -188,8 +188,6 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             localPayment.PaidAt = null;
         }
 
-        await _db.SaveChangesAsync(ct);
-
         // Load related subscription if exists
         Subscription<TKey>? subscription = null;
         if (localPayment.SubscriptionId.HasValue)
@@ -197,6 +195,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
 
         // Capture whether the subscription was pending before we potentially activate it
         bool wasPending = subscription?.Status == SubscriptionStatus.Pending;
+        bool activated = false;
 
         // Activate pending subscription on successful first payment
         if (molliePayment.Status == "paid" && subscription != null
@@ -210,18 +209,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
                 subscription.CycleValueNet = localPayment.AmountNet;
             }
 
-            await _db.SaveChangesAsync(ct);
-            // Recorded before the call to Mollie: the subscription is active once saved, and a
-            // failed registration is completed by Mollie's retry, which raises no event.
-            await Outbox.RecordAsync(new SubscriptionCreated<TKey>(subscription, localPayment.OwnerId),
-                $"SubscriptionCreated:{subscription.Id}", ct);
-            await EnsureRegisteredAtMollieAsync(localPayment, ct);
-        }
-        else if (molliePayment.Status == "paid" && subscription != null && !isCyclePayment)
-        {
-            // A first cycle charged from a mandate (create or upgrade): the subscription is already
-            // active, and this completes its registration at Mollie if that failed at the time.
-            await EnsureRegisteredAtMollieAsync(localPayment, ct);
+            activated = true;
         }
         else if (molliePayment.Status == "paid" && subscription != null && isCyclePayment && statusChanged)
         {
@@ -240,8 +228,6 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
                 subscription.Plan = subscription.NextPlan;
                 subscription.NextPlan = null;
             }
-
-            await _db.SaveChangesAsync(ct);
         }
 
         // A first payment that fails while the subscription is still pending is not a debt: the
@@ -251,7 +237,53 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         {
             localPayment.AmountNet = null;
             localPayment.TaxRatePercent = null;
-            await _db.SaveChangesAsync(ct);
+        }
+
+        // The events of this status change are stored in the same save as the change. A repeat of
+        // the webhook sees the stored status as nothing new and records nothing, so an event stored
+        // in a later save was lost when the process stopped between the two. Only for a status
+        // that changed: a chargeback on a paid payment leaves Mollie's status "paid", and is not a
+        // second payment.
+        if (activated)
+        {
+            await Outbox.RecordAsync(new SubscriptionCreated<TKey>(subscription!, localPayment.OwnerId),
+                $"SubscriptionCreated:{subscription!.Id}", ct, withStateSave: true);
+        }
+
+        if (statusChanged && molliePayment.Status == "paid")
+        {
+            await Outbox.RecordAsync(new OrderPaymentPaid<TKey>(localPayment, subscription, localPayment.OwnerId),
+                $"OrderPaymentPaid:{localPayment.Id}", ct, withStateSave: true);
+        }
+        else if (statusChanged && molliePayment.Status is "failed" or "canceled" or "expired")
+        {
+            await Outbox.RecordAsync(new OrderPaymentFailed<TKey>(localPayment, subscription, localPayment.OwnerId),
+                $"OrderPaymentFailed:{localPayment.Id}:{molliePayment.Status}", ct, withStateSave: true);
+        }
+
+        if (subscription != null && wasPending)
+        {
+            if (molliePayment.Status == "paid")
+            {
+                await Outbox.RecordAsync(new FirstPaymentPaid<TKey>(localPayment, localPayment.OwnerId),
+                    $"FirstPaymentPaid:{localPayment.Id}", ct, withStateSave: true);
+            }
+            else if (molliePayment.Status is "failed" or "canceled" or "expired")
+            {
+                await Outbox.RecordAsync(new FirstPaymentFailed<TKey>(localPayment, localPayment.OwnerId),
+                    $"FirstPaymentFailed:{localPayment.Id}", ct, withStateSave: true);
+            }
+        }
+
+        await _db.SaveChangesAsync(ct);
+
+        // After the save: the subscription is active once saved, and a failed registration is
+        // completed by Mollie's retry, which raises no event.
+        if (molliePayment.Status == "paid" && subscription != null && (activated || !isCyclePayment))
+        {
+            // Also a first cycle charged from a mandate (create or upgrade): the subscription is
+            // already active, and this completes its registration at Mollie if that failed at the time.
+            await EnsureRegisteredAtMollieAsync(localPayment, ct);
         }
 
         if (subscription != null)
@@ -268,34 +300,6 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
                 FormattableString.Invariant($"ChargebackReceived:{localPayment.Id}:{mollieChargebackAmount.Value}"), ct,
                 withStateSave: true);
             await _db.SaveChangesAsync(ct);
-        }
-
-        // Dispatch payment events, only for a status that changed: a chargeback on a paid payment
-        // leaves Mollie's status "paid", and is not a second payment.
-        if (statusChanged && molliePayment.Status == "paid")
-        {
-            await Outbox.RecordAsync(new OrderPaymentPaid<TKey>(localPayment, subscription, localPayment.OwnerId),
-                $"OrderPaymentPaid:{localPayment.Id}", ct);
-        }
-        else if (statusChanged && molliePayment.Status is "failed" or "canceled" or "expired")
-        {
-            await Outbox.RecordAsync(new OrderPaymentFailed<TKey>(localPayment, subscription, localPayment.OwnerId),
-                $"OrderPaymentFailed:{localPayment.Id}:{molliePayment.Status}", ct);
-        }
-
-        // Dispatch FirstPaymentPaid/Failed for subscriptions that were pending
-        if (subscription != null && wasPending)
-        {
-            if (molliePayment.Status == "paid")
-            {
-                await Outbox.RecordAsync(new FirstPaymentPaid<TKey>(localPayment, localPayment.OwnerId),
-                    $"FirstPaymentPaid:{localPayment.Id}", ct);
-            }
-            else if (molliePayment.Status is "failed" or "canceled" or "expired")
-            {
-                await Outbox.RecordAsync(new FirstPaymentFailed<TKey>(localPayment, localPayment.OwnerId),
-                    $"FirstPaymentFailed:{localPayment.Id}", ct);
-            }
         }
     }
 
