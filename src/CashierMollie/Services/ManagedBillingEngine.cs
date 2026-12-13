@@ -525,8 +525,9 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 // within Mollie's hour only, so that pass first looks for the payment at Mollie by the
                 // reference the charge carries in its metadata, and records what it finds instead
                 // of charging again.
-                bool interrupted = item.MolliePaymentStatus == ChargingStatus && item.MolliePaymentId is null;
-                item.MolliePaymentStatus = ChargingStatus;
+                bool interrupted = IsChargingMark(item.MolliePaymentStatus) && item.MolliePaymentId is null;
+                if (!interrupted)
+                    item.MolliePaymentStatus = ChargingStatus; // an interrupted item keeps its failed-lookup count
                 if (!await TryClaimAsync(item, ct))
                 {
                     LogItemClaimedElsewhere(item.Id);
@@ -551,6 +552,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                         // Without an answer the item stays marked and uncharged: a second charge is
                         // worse than a late one, and the next pass asks again.
                         LogInterruptedChargeUnresolved(item.Id, ex);
+                        await CountFailedLookupAsync(item, customerId, ex, ct);
                         continue;
                     }
 
@@ -877,6 +879,95 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
 
     /// <summary>Order item status from its claim until the charge is recorded.</summary>
     internal const string ChargingStatus = "charging";
+
+    /// <summary>
+    /// Status after <see cref="ChargeLookupFailed{TKey}"/> was dispatched for the item. The item stays
+    /// uncharged and later passes keep asking Mollie, without a second event.
+    /// </summary>
+    internal const string ChargingLookupReportedStatus = "charging:reported";
+
+    /// <summary>
+    /// The charging mark, with the number of failed lookups after an interruption: <c>charging</c>,
+    /// <c>charging:&lt;n&gt;</c>, or <see cref="ChargingLookupReportedStatus"/>. Kept in the existing
+    /// status column, so no schema change.
+    /// </summary>
+    private static bool IsChargingMark(string? status) =>
+        status is not null && (status == ChargingStatus || status.StartsWith(ChargingStatus + ":", StringComparison.Ordinal));
+
+    /// <summary>
+    /// Counts a failed lookup on the item. At <see cref="CashierMollieOptions.ChargeLookupMaxAttempts"/>
+    /// it dispatches <see cref="ChargeLookupFailed{TKey}"/>, once: the status that records it is
+    /// saved before the dispatch, and a save another instance wins dispatches nothing.
+    /// </summary>
+    private async Task CountFailedLookupAsync(OrderItem<TKey> item, string customerId, Exception ex, CancellationToken ct)
+    {
+        if (item.MolliePaymentStatus == ChargingLookupReportedStatus)
+            return;
+
+        var failures = 1;
+        if (item.MolliePaymentStatus is { } status && status.Length > ChargingStatus.Length + 1
+            && int.TryParse(status.AsSpan(ChargingStatus.Length + 1), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var counted) && counted < int.MaxValue)
+        {
+            failures = counted + 1;
+        }
+
+        var report = failures >= Math.Max(1, _options.ChargeLookupMaxAttempts);
+        item.MolliePaymentStatus = report
+            ? ChargingLookupReportedStatus
+            : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{ChargingStatus}:{failures}");
+        try
+        {
+            if (!await TryClaimAsync(item, ct))
+                return;
+        }
+        catch (Exception saveEx) when (!ct.IsCancellationRequested)
+        {
+            await DiscardPendingAsync(ct);
+            LogFailedLookupNotCounted(item.Id, saveEx);
+            return;
+        }
+
+        if (!report)
+            return;
+
+        LogChargeLookupGivenUp(item.Id, failures);
+        try
+        {
+            await _eventDispatcher.DispatchAsync(new ChargeLookupFailed<TKey>(
+                item.Id, item.SubscriptionId, customerId, failures,
+                LookupError(ex), item.OwnerId), ct);
+        }
+        catch (Exception dispatchEx) when (!ct.IsCancellationRequested)
+        {
+            LogChargeLookupFailedDispatchFailed(item.Id, dispatchEx);
+        }
+    }
+
+    /// <summary>
+    /// The exception's type and the start of its message, for <see cref="ChargeLookupFailed{TKey}.Error"/>.
+    /// Bounded: handlers forward it to alerting, and a client's message can carry a whole API response.
+    /// The full exception is in the Error log of every failed pass.
+    /// </summary>
+    internal static string LookupError(Exception ex)
+    {
+        var text = $"{ex.GetType().FullName}: {ex.Message}";
+        return text.Length <= MaxLookupErrorLength ? text : string.Concat(text.AsSpan(0, MaxLookupErrorLength - 1), "…");
+    }
+
+    internal const int MaxLookupErrorLength = 200;
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Order item {OrderItemId}: Mollie could not be asked about the interrupted charge {Attempts} times; dispatching ChargeLookupFailed")]
+    private partial void LogChargeLookupGivenUp(long orderItemId, int attempts);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Order item {OrderItemId}: dispatching ChargeLookupFailed failed")]
+    private partial void LogChargeLookupFailedDispatchFailed(long orderItemId, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Order item {OrderItemId}: the failed lookup could not be counted")]
+    private partial void LogFailedLookupNotCounted(long orderItemId, Exception ex);
 
     /// <summary>Metadata key every Managed cycle charge carries at Mollie; reserved.</summary>
     public const string ChargeMetadataKey = "cashier_order_item";

@@ -287,10 +287,14 @@ Found by the security review of Managed dunning; none of it was introduced there
   a `Local`-kind `CreatedAt` made the lookup throw on every non-UTC host (pinned by
   `FindCustomerPaymentAsync_ReadsALocalKindCreationTime`, red under TZ=Europe/Berlin before);
   Medium fixed: a recovered charge records the amount Mollie holds, not one recomputed after a
-  reprice (`ARecoveredChargeIsRecordedWithTheAmountMollieHolds`, red before). Open from it: a
-  lookup that fails for good (custom client, deleted customer) only logs an Error on every pass and
-  dispatches no event; an item interrupted under 0.6.0-beta.9 or earlier carries no mark, so it is
+  reprice (`ARecoveredChargeIsRecordedWithTheAmountMollieHolds`, red before). Open from it: an item interrupted under 0.6.0-beta.9 or earlier carries no mark, so it is
   still charged again after Mollie's hour (transition only). Closed 2026-12-13 (unreleased): the
+  permanent lookup failure (custom client, deleted customer) dispatches `ChargeLookupFailed` once, after
+  `ChargeLookupMaxAttempts` failed passes, where it only logged an Error before. Review (Sonnet, 2026-12-13, no
+  Critical/High): overflow clamp and a 200-character cap on the event's error text fixed; known
+  and accepted: under concurrent instances the count can lag (event later, never earlier), and a
+  crash between the `reported` save and the dispatch loses the event (`ManagedCrashTests.WhenMollieCannotBeAskedForGood_ChargeLookupFailedIsDispatchedExactlyOnce`;
+  sabotage: no count call → 0 events, no `reported` mark → 3 events, both red); the
   paging stops after 20 pages, on a repeated page or on a next link without a cursor, with an
   exception, not "not found" (`FindCustomerPaymentAsync_GivesUpWithAnExceptionAfterThePageCap`,
   `…_StopsWhenMollieRepeatsAPage`, `…_StopsWhenTheNextLinkHasNoCursor`); both builders' `WithMetadata`

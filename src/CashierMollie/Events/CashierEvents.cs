@@ -211,6 +211,27 @@ public record ChargeRecordingFailed<TKey>(long OrderItemId, long SubscriptionId,
     where TKey : IEquatable<TKey>;
 
 /// <summary>
+/// Dispatched by the <c>Managed</c> engine when a cycle charge was interrupted (the process stopped
+/// between Mollie's answer and the save) and Mollie could not be asked whether the payment exists,
+/// <see cref="CashierMollieOptions.ChargeLookupMaxAttempts"/> passes in a row. The item stays due and
+/// is not charged while the answer is missing, so the cycle is unbilled until someone looks: check
+/// the customer's payments at Mollie for metadata <c>cashier_order_item</c>. Later passes keep
+/// asking and dispatch it no more. Typical causes: a custom <c>IMollieClientService</c> without
+/// <c>FindCustomerPaymentAsync</c>, a deleted Mollie customer. Dispatched directly, not through the
+/// outbox: a throwing handler is logged and the event is not repeated.
+/// </summary>
+/// <param name="OrderItemId">The order item whose charge was interrupted.</param>
+/// <param name="SubscriptionId">Its subscription.</param>
+/// <param name="MollieCustomerId">The Mollie customer the lookup asked about.</param>
+/// <param name="Attempts">Failed lookups in a row.</param>
+/// <param name="Error">Type and message of the last lookup's exception, cut to 200 characters (the
+/// full exception is logged).</param>
+/// <param name="OwnerId">The billable owner.</param>
+public record ChargeLookupFailed<TKey>(long OrderItemId, long SubscriptionId, string MollieCustomerId,
+    int Attempts, string Error, TKey OwnerId)
+    where TKey : IEquatable<TKey>;
+
+/// <summary>
 /// RESERVED — no service dispatches this event; registering a handler has no effect.
 /// Intended meaning: an invoice becomes available for an order.
 /// </summary>
