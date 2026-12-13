@@ -404,5 +404,19 @@ public class MollieBillingEngineTests : IDisposable
             Arg.Any<SubscriptionQuantityUpdated<string>>(), Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task CreateSubscriptionAsync_RefusesTheReservedMetadataKey_BeforeCallingMollie()
+    {
+        // SubscriptionOptions can be built without the builder, so the engine checks too.
+        var owner = new TestBillable("u1", "cst_test", "mdt_test");
+        var options = new SubscriptionOptions
+        {
+            Metadata = new Dictionary<string, string> { [ManagedBillingEngine<string>.ChargeMetadataKey] = "7-1" },
+        };
+
+        await Assert.ThrowsAsync<ArgumentException>(() => _engine.CreateSubscriptionAsync(owner, "default", "pro", options));
+        Assert.Empty(_mollieClient.ReceivedCalls());
+    }
+
     public void Dispose() => _db.Dispose();
 }

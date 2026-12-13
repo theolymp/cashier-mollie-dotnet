@@ -107,6 +107,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         SubscriptionOptions options, CancellationToken ct = default)
     {
         ProrationSupport.ThrowIfRequested(options.Prorate);
+        MetadataJson.RejectReservedKeys(options.Metadata);
 
         // Resolved before anything is written, so an unknown plan or a foreign currency leaves
         // no half-created subscription behind. A mandate-only subscription has no price.

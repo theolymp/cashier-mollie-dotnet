@@ -102,10 +102,17 @@ public class MollieClientService : IMollieClientService
     public async Task<PaymentResponse?> FindCustomerPaymentAsync(string customerId, string key, string value,
         DateTimeOffset createdSince, CancellationToken ct = default)
     {
-        // Newest first, so paging stops at the first payment older than the bound.
+        // Newest first, so paging stops at the first payment older than the bound. A customer with
+        // more payments than the cap inside the window gets an exception, not "not found": not found
+        // lets the caller charge again.
         string? from = null;
-        while (true)
+        for (var pageNumber = 0; ; pageNumber++)
         {
+            if (pageNumber == MaxLookupPages)
+            {
+                throw new InvalidOperationException(
+                    $"Customer {customerId} has more than {MaxLookupPages * 250} payments since {createdSince:O}; the lookup stopped without an answer.");
+            }
             var page = await _customerClient.GetCustomerPaymentListAsync(customerId, from, 250, cancellationToken: ct);
             var items = page.Items ?? [];
             foreach (var payment in items)
@@ -131,11 +138,17 @@ public class MollieClientService : IMollieClientService
             if (items.Count == 0 || page.Links?.Next is null)
                 return null;
             var next = new Uri(page.Links.Next.Href);
-            from = System.Web.HttpUtility.ParseQueryString(next.Query)["from"];
-            if (string.IsNullOrEmpty(from))
-                return null;
+            var nextFrom = System.Web.HttpUtility.ParseQueryString(next.Query)["from"];
+            if (string.IsNullOrEmpty(nextFrom))
+                throw new InvalidOperationException($"Mollie named a next page without a cursor for customer {customerId}; the lookup stopped without an answer.");
+            if (nextFrom == from)
+                throw new InvalidOperationException($"Mollie returned the same page twice for customer {customerId}; the lookup stopped without an answer.");
+            from = nextFrom;
         }
     }
+
+    /// <summary>Pages of 250 that <see cref="FindCustomerPaymentAsync"/> reads before it gives up.</summary>
+    internal const int MaxLookupPages = 20;
 
     public async Task<SubscriptionResponse> CreateSubscriptionAsync(string customerId, decimal amount,
         string currency, string interval, string description, string webhookUrl, string? mandateId,

@@ -289,9 +289,15 @@ Found by the security review of Managed dunning; none of it was introduced there
   Medium fixed: a recovered charge records the amount Mollie holds, not one recomputed after a
   reprice (`ARecoveredChargeIsRecordedWithTheAmountMollieHolds`, red before). Open from it: a
   lookup that fails for good (custom client, deleted customer) only logs an Error on every pass and
-  dispatches no event; the paging has no page cap; the reserved key is not stripped from a
-  `ChargeBuilder` charge's metadata; an item interrupted under 0.6.0-beta.9 or earlier carries no
-  mark, so it is still charged again after Mollie's hour (transition only).
+  dispatches no event; an item interrupted under 0.6.0-beta.9 or earlier carries no mark, so it is
+  still charged again after Mollie's hour (transition only). Closed 2026-12-13 (unreleased): the
+  paging stops after 20 pages, on a repeated page or on a next link without a cursor, with an
+  exception, not "not found" (`FindCustomerPaymentAsync_GivesUpWithAnExceptionAfterThePageCap`,
+  `…_StopsWhenMollieRepeatsAPage`, `…_StopsWhenTheNextLinkHasNoCursor`); both builders' `WithMetadata`
+  (dictionary copied) and both engines' `CreateSubscriptionAsync` refuse the reserved key
+  (`…RefusesTheKey…`, `…RefusesTheReservedMetadataKey…`). Sabotage: 7 of 7 red. Review (Sonnet,
+  2026-12-13): no Critical/High; both Mediums (cursor-less next link, `SubscriptionOptions` bypass)
+  fixed in the same change.
 - **No claim on due items — built 2026-11-30, released in 0.6.0-beta.9:** `cashier_order_items.RowVersion`
   (additive, default 0) is the claim; the item is saved before the Mollie call, and the instance
   whose save conflicts skips it without calling Mollie. Pinned by `Integration/ManagedClaimTests`

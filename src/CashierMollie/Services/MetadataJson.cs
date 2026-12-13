@@ -14,6 +14,20 @@ namespace CashierMollie.Services;
 internal static class MetadataJson
 {
     /// <summary>
+    /// Refuses consumer metadata that carries a key the library writes itself. The Managed engine
+    /// finds an interrupted cycle charge at Mollie by <c>cashier_order_item</c>; a payment of the
+    /// consumer's with that key could be recorded as the cycle charge, so the item would never be billed.
+    /// </summary>
+    internal static void RejectReservedKeys(IReadOnlyDictionary<string, string>? metadata)
+    {
+        if (metadata is not null && metadata.ContainsKey(ManagedBillingEngine<int>.ChargeMetadataKey))
+        {
+            throw new ArgumentException(
+                $"Metadata key '{ManagedBillingEngine<int>.ChargeMetadataKey}' is reserved for the library.", nameof(metadata));
+        }
+    }
+
+    /// <summary>
     /// Serialises metadata for storage and for Mollie. Null for an absent or empty dictionary, so
     /// the field is omitted rather than sent as an empty object.
     /// </summary>
