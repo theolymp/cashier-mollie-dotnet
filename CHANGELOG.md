@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Changed
+
+- **The reserved metadata key `cashier_order_item` is refused** (`ArgumentException`) by
+  `WithMetadata` on the charge and subscription builders and by both engines'
+  `CreateSubscriptionAsync` (`SubscriptionOptions.Metadata`), before anything is sent to Mollie. The Managed engine finds an interrupted cycle charge
+  at Mollie by that key; a consumer payment carrying an item's reference could be recorded as the
+  cycle charge, and the cycle would never be billed.
+
+### Fixed
+
+- **The interrupted-charge lookup no longer pages without end.** `FindCustomerPaymentAsync` reads at
+  most 20 pages of 250 payments inside its window, and stops when Mollie names the same page twice
+  or a next page without a cursor. In each case it throws instead of answering "not found": "not found" lets the engine charge
+  again, an exception leaves the item due and uncharged (logged as Error).
+
 ## [0.6.0-beta.10] - 2026-12-12
 
 ### Fixed

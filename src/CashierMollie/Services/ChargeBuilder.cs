@@ -81,7 +81,8 @@ public partial class ChargeBuilder<TKey> : IChargeBuilder<TKey> where TKey : IEq
     /// <inheritdoc />
     public IChargeBuilder<TKey> WithMetadata(Dictionary<string, string> metadata)
     {
-        _metadata = metadata;
+        MetadataJson.RejectReservedKeys(metadata);
+        _metadata = new Dictionary<string, string>(metadata); // a later change by the caller cannot add the key
         return this;
     }
 

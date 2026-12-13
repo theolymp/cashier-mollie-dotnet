@@ -55,6 +55,63 @@ public class MollieClientServiceTests
     }
 
     [Fact]
+    public async Task FindCustomerPaymentAsync_GivesUpWithAnExceptionAfterThePageCap()
+    {
+        // "Not found" would let the engine charge the item again; past the cap the lookup cannot know.
+        var calls = 0;
+        _customerClient.GetCustomerPaymentListAsync(default!, default, default, default, default, default)
+            .ReturnsForAnyArgs(_ => PageOfRecentPayments($"tr_{++calls}"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _sut.FindCustomerPaymentAsync(
+            "cst_1", "cashier_order_item", "7-1", DateTimeOffset.UtcNow.AddDays(-1)));
+        Assert.Equal(20, calls);
+    }
+
+    [Fact]
+    public async Task FindCustomerPaymentAsync_StopsWhenMollieRepeatsAPage()
+    {
+        var calls = 0;
+        _customerClient.GetCustomerPaymentListAsync(default!, default, default, default, default, default)
+            .ReturnsForAnyArgs(_ => { calls++; return PageOfRecentPayments("tr_same"); });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _sut.FindCustomerPaymentAsync(
+            "cst_1", "cashier_order_item", "7-1", DateTimeOffset.UtcNow.AddDays(-1)));
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task FindCustomerPaymentAsync_StopsWhenTheNextLinkHasNoCursor()
+    {
+        _customerClient.GetCustomerPaymentListAsync(default!, default, default, default, default, default)
+            .ReturnsForAnyArgs(_ => PageOfRecentPayments(""));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _sut.FindCustomerPaymentAsync(
+            "cst_1", "cashier_order_item", "7-1", DateTimeOffset.UtcNow.AddDays(-1)));
+    }
+
+    private static Mollie.Api.Models.List.Response.ListResponse<PaymentResponse> PageOfRecentPayments(string nextFrom)
+    {
+        var payment = Substitute.For<PaymentResponse>();
+        payment.Id = "tr_unrelated";
+        payment.CreatedAt = DateTime.UtcNow;
+        payment.Metadata = """{"cashier_order_item":"6-1"}""";
+        return new Mollie.Api.Models.List.Response.ListResponse<PaymentResponse>
+        {
+            Count = 1, Items = [payment],
+            Links = new Mollie.Api.Models.List.Response.ListResponseLinks<PaymentResponse>
+            {
+                Self = null!,
+                Documentation = null!,
+                Next = new Mollie.Api.Models.Url.UrlObjectLink<Mollie.Api.Models.List.Response.ListResponse<PaymentResponse>>
+                {
+                    Href = $"https://api.mollie.com/v2/customers/cst_1/payments?from={nextFrom}&limit=250",
+                    Type = "application/hal+json",
+                },
+            },
+        };
+    }
+
+    [Fact]
     public async Task CreateCustomerAsync_DelegatesToClient()
     {
         // Use NSubstitute mock to avoid required member issues

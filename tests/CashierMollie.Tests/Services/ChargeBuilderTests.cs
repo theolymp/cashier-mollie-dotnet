@@ -416,5 +416,18 @@ public class ChargeBuilderTests : IDisposable
         Assert.IsAssignableFrom<IChargeBuilder<string>>(result);
     }
 
+    [Fact]
+    public void WithMetadata_RefusesTheKeyTheManagedEngineFindsItsChargesBy()
+    {
+        // A one-off charge carrying an item's reference would be recorded as that item's cycle
+        // charge after an interrupted pass, and the cycle would never be billed.
+        var builder = new ChargeBuilder<string>(
+            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 49.99m);
+
+        var ex = Assert.Throws<ArgumentException>(() => builder.WithMetadata(
+            new Dictionary<string, string> { [ManagedBillingEngine<string>.ChargeMetadataKey] = "7-1" }));
+        Assert.Contains("reserved", ex.Message, StringComparison.Ordinal);
+    }
+
     public void Dispose() => _db.Dispose();
 }

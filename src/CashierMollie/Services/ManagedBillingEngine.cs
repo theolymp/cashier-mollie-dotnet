@@ -86,6 +86,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
         SubscriptionOptions options, CancellationToken ct = default)
     {
         ProrationSupport.ThrowIfRequested(options.Prorate);
+        MetadataJson.RejectReservedKeys(options.Metadata);
 
         // Ensure Mollie customer exists
         if (string.IsNullOrEmpty(owner.MollieCustomerId))

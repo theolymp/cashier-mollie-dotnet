@@ -137,6 +137,14 @@ public class SubscriptionBuilderTests : IDisposable
         Assert.Same(builder, result);
     }
 
+    [Fact]
+    public void WithMetadata_RefusesTheKeyTheManagedEngineFindsItsChargesBy()
+    {
+        var builder = CreateBuilder();
+        Assert.Throws<ArgumentException>(() => builder.WithMetadata(
+            new Dictionary<string, string> { [ManagedBillingEngine<string>.ChargeMetadataKey] = "7-1" }));
+    }
+
     // --- CreateAsync delegation ---
 
     [Fact]

@@ -79,7 +79,12 @@ public class SubscriptionBuilder<TKey> : ISubscriptionBuilder<TKey> where TKey :
     public ISubscriptionBuilder<TKey> WithMandateOnly() { _mandateOnly = true; return this; }
 
     /// <inheritdoc />
-    public ISubscriptionBuilder<TKey> WithMetadata(Dictionary<string, string> metadata) { _metadata = metadata; return this; }
+    public ISubscriptionBuilder<TKey> WithMetadata(Dictionary<string, string> metadata)
+    {
+        MetadataJson.RejectReservedKeys(metadata);
+        _metadata = new Dictionary<string, string>(metadata); // a later change by the caller cannot add the key
+        return this;
+    }
 
     /// <inheritdoc />
     public Task<SubscriptionResult<TKey>> CreateAsync(CancellationToken ct = default)
