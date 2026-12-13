@@ -83,6 +83,14 @@ public class CashierMollieOptions
     public TimeSpan ProcessingInterval { get; set; } = TimeSpan.FromHours(1);
 
     /// <summary>
+    /// Passes in a row that may fail to ask Mollie about an interrupted cycle charge before
+    /// <c>ChargeLookupFailed</c> is dispatched (once per item). The item is never charged while the
+    /// answer is missing, and later passes keep asking. Default 24: a day at the default
+    /// <see cref="ProcessingInterval"/>. Only used with <see cref="BillingEngineType.Managed"/>.
+    /// </summary>
+    public int ChargeLookupMaxAttempts { get; set; } = 24;
+
+    /// <summary>
     /// Format string for order numbers, <c>{0}</c> being the auto-increment order ID.
     /// </summary>
     /// <remarks>

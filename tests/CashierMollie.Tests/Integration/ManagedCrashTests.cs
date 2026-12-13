@@ -25,6 +25,7 @@ public sealed class ManagedCrashTests
     private Func<CashierDbContext<string>> _newContext = InMemory();
     private readonly FakeMollieClient _fake = new();
     private bool _listingFails;
+    private string _listingError = "Mollie unreachable";
     private readonly IMollieClientService _mollie = Substitute.For<IMollieClientService>();
     private readonly ICashierEventDispatcher _events = Substitute.For<ICashierEventDispatcher>();
     private readonly IOptions<CashierMollieOptions> _options = Options.Create(new CashierMollieOptions
@@ -95,6 +96,70 @@ public sealed class ManagedCrashTests
         var item = await verify.OrderItems.SingleAsync();
         Assert.Null(item.ProcessedAt); // still due, asked again on the next pass
         await _events.DidNotReceiveWithAnyArgs().DispatchAsync(default(OrderPaymentFailed<string>)!, default);
+    }
+
+    [Fact]
+    public async Task WhenMollieCannotBeAskedForGood_ChargeLookupFailedIsDispatchedExactlyOnce()
+    {
+        _options.Value.ChargeLookupMaxAttempts = 3;
+        await RunTheFirstProcessUntilItDiesAsync();
+        _fake.ForgetIdempotencyKeys();
+        _listingFails = true;
+
+        async Task PassAsync()
+        {
+            await using var db = _newContext();
+            await Engine(db).ProcessDueItemsAsync();
+        }
+
+        await PassAsync();
+        await PassAsync();
+        await _events.DidNotReceiveWithAnyArgs().DispatchAsync(default(ChargeLookupFailed<string>)!, default);
+
+        await PassAsync(); // the third failure in a row
+        await PassAsync();
+        await PassAsync();
+
+        string customerId;
+        long itemId;
+        await using (var verify = _newContext())
+        {
+            customerId = (await verify.Subscriptions.SingleAsync()).MollieCustomerId!;
+            itemId = (await verify.OrderItems.SingleAsync()).Id;
+        }
+        await _events.Received(1).DispatchAsync(Arg.Any<ChargeLookupFailed<string>>(), Arg.Any<CancellationToken>());
+        await _events.Received(1).DispatchAsync(
+            Arg.Is<ChargeLookupFailed<string>>(e => e.OrderItemId == itemId && e.MollieCustomerId == customerId
+                && e.Attempts == 3 && e.Error.Contains("Mollie unreachable", StringComparison.Ordinal)),
+            Arg.Any<CancellationToken>());
+        Assert.Single(_fake.Payments); // never charged while the answer was missing
+
+        // Mollie answers again: the payment it holds is recorded, nothing is charged twice.
+        _listingFails = false;
+        await PassAsync();
+        Assert.Single(_fake.Payments);
+        await using var after = _newContext();
+        Assert.NotNull((await after.OrderItems.OrderBy(i => i.Id).FirstAsync()).ProcessedAt);
+        await _events.Received(1).DispatchAsync(Arg.Any<ChargeLookupFailed<string>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ChargeLookupFailed_CarriesABoundedError()
+    {
+        // A client's message can carry a whole API response; handlers forward it to alerting.
+        _options.Value.ChargeLookupMaxAttempts = 1;
+        _listingError = new string('x', 5000);
+        await RunTheFirstProcessUntilItDiesAsync();
+        _fake.ForgetIdempotencyKeys();
+        _listingFails = true;
+
+        await using (var db = _newContext())
+            await Engine(db).ProcessDueItemsAsync();
+
+        await _events.Received(1).DispatchAsync(
+            Arg.Is<ChargeLookupFailed<string>>(e => e.Error.Length == 200
+                && e.Error.StartsWith("System.Net.Http.HttpRequestException: xxx", StringComparison.Ordinal)),
+            Arg.Any<CancellationToken>());
     }
 
     private async Task CrashAfterTheCharge()
@@ -173,7 +238,7 @@ public sealed class ManagedCrashTests
             });
         _mollie.FindCustomerPaymentAsync(default!, default!, default!, default, default)
             .ReturnsForAnyArgs(call => _listingFails
-                ? throw new HttpRequestException("Mollie unreachable")
+                ? throw new HttpRequestException(_listingError)
                 : _fake.FindCustomerPaymentAsync(call.ArgAt<string>(0), call.ArgAt<string>(1),
                     call.ArgAt<string>(2), call.ArgAt<DateTimeOffset>(3)));
 

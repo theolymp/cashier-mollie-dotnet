@@ -87,7 +87,7 @@ CashierMollie provides a fluent, expressive API for managing [Mollie](https://ww
 - **Chargeback detection** -- automatic tracking and events for chargebacks
 - **Invoice interface** -- `IInvoiceGenerator<TKey>` is declared and registered, but **nothing in this library calls it**; implementing it currently has no effect
 - **Webhook handling** -- opt-in middleware for automatic processing of Mollie payment notifications
-- **Event system** -- 29 domain events via pluggable `ICashierEventDispatcher`
+- **Event system** -- 30 domain events via pluggable `ICashierEventDispatcher`
 - **EF Core integration** -- 8 entities across 8 tables with a single `ModelBuilder` extension
 - **Generic owner key** -- supports `string`, `int`, `Guid`, or any `IEquatable<TKey>` type for your user model
 - **Dependency injection** -- first-class ASP.NET Core DI support with a single `AddCashierMollie<TKey>()` call
@@ -895,6 +895,7 @@ the webhook found no local row for it.
 | `OrderCreated<TKey>` | A new order was created |
 | `OrderProcessed<TKey>` | Dispatched when the `Managed` engine has billed an order item and written the order header for it. Carries the order id. Never dispatched before 0.5.0, because nothing created an order header outside one-off charges. |
 | `ChargeRecordingFailed<TKey>` | `Managed` engine: Mollie accepted a charge for an order item, but storing it locally failed. Carries the order item, subscription, Mollie payment id, amount and currency. The item stays due and no `OrderPaymentFailed` is dispatched; alert an operator and reconcile against Mollie. |
+| `ChargeLookupFailed<TKey>` | `Managed` engine: a cycle charge was interrupted and Mollie could not be asked whether its payment exists, `ChargeLookupMaxAttempts` passes in a row (default 24). Carries the order item, subscription, Mollie customer id, the number of attempts and the last error. Dispatched once per item; the item stays due and uncharged while the answer is missing, and later passes keep asking. Check the customer's payments at Mollie for metadata `cashier_order_item`. |
 | `OrderInvoiceAvailable<TKey>` | ⚠️ **Never dispatched in this version.** Declared and unit-tested, but no code path raises it. Do not build on it. |
 | `BalanceTurnedStale<TKey>` | ⚠️ **Never dispatched in this version.** Declared and unit-tested, but no code path raises it. Do not build on it. |
 
@@ -1012,7 +1013,7 @@ stays with `LastError` and an error is logged.
   retry finds nothing new and dispatches nothing).
 
 **Dunning job, and the `Managed` engine after a charge** (`OrderProcessed`,
-`ChargeRecordingFailed`): these do not use the outbox. The exception is logged, and the event is
+`ChargeRecordingFailed`, `ChargeLookupFailed`): these do not use the outbox. The exception is logged, and the event is
 not repeated. Catch inside your handler, and keep your own record of work that must be retried.
 
 ## Database Schema
@@ -1309,6 +1310,7 @@ All settings are bound from the `CashierMollie` section in your configuration:
 | `DefaultTaxRatePercent` | `decimal` | `0` | Tax rate the default `ConfigPlanPriceResolver` uses for a plan under `CashierMollie:Plans` without its own `TaxRatePercent` (0.6.0) |
 | `BillingEngine` | `string` | `"MollieNative"` | Billing strategy: `"MollieNative"` or `"Managed"` |
 | `ProcessingInterval` | `TimeSpan` | `"01:00:00"` | Interval between Managed engine processing runs |
+| `ChargeLookupMaxAttempts` | `int` | `24` | Managed engine: failed lookups in a row for an interrupted charge before `ChargeLookupFailed` is dispatched |
 | `OrderNumberFormat` | `string` | `"ORD-{0:D6}"` | Format for `Order.Number`, `{0}` being the order ID. Read since 0.5.0, when the `Managed` engine began writing order headers. A value that is not a usable format string, or one longer than the 50-character column, leaves the number null and logs it rather than failing a billing run. Set it empty to omit order numbers. |
 | `PaymentMethodUpdateAmount` | `decimal(18,4)` | `0.01` | Amount for payment method update verification |
 | `Dunning:Enabled` | `bool` | `false` | Runs the dunning job (both engines; Managed since 0.6.0-beta.8). See [Dunning](#dunning-mollienative) |

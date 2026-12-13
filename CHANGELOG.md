@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **`ChargeLookupFailed<TKey>` event and the option `ChargeLookupMaxAttempts` (default 24).** When a
+  Managed cycle charge was interrupted and Mollie cannot be asked whether its payment exists that
+  many passes in a row, the engine dispatches this event once per item, with the order item,
+  subscription, Mollie customer id, attempt count and last error. Before, it only logged an Error on
+  every pass. The item still stays due and uncharged; later passes keep asking and record the
+  payment once Mollie answers. The count lives in the existing `MolliePaymentStatus` column
+  (`charging:<n>`, then `charging:reported`): no migration. Additive: no existing signature changed.
+
 ### Changed
 
 - **The reserved metadata key `cashier_order_item` is refused** (`ArgumentException`) by
