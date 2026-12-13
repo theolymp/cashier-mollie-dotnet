@@ -998,11 +998,12 @@ stays with `LastError` and an error is logged.
 - **Once per event.** Each row has a unique `DedupKey` (e.g. `OrderPaymentPaid:<payment id>`): the
   same event arising twice, for example from two webhook calls at once, is stored and dispatched
   once.
-- **Stored with its state where the code allows it:** `ChargebackReceived`, `SubscriptionPastDue`
-  and `SubscriptionPaymentRecovered` are saved in the same `SaveChanges` as the change they
-  report. The other events are saved right after the payment's state. If a later step of the
-  call throws, the events recorded so far are still saved and dispatched by the background job;
-  only a crash of the process between the two saves can lose them.
+- **Stored with its state:** every webhook event is saved in the same `SaveChanges` as the change
+  it reports: `OrderPaymentPaid`, `OrderPaymentFailed`, `FirstPaymentPaid`, `FirstPaymentFailed`
+  and `SubscriptionCreated` with the payment's new status (and the activation),
+  `ChargebackReceived`, `SubscriptionPastDue` and `SubscriptionPaymentRecovered` with theirs. If a
+  later step of the call throws, or the process stops, the events already saved are dispatched by
+  the background job.
 - **A failed handler's unsaved changes are discarded.** Handlers usually share the scoped
   `DbContext`; what a throwing handler added or changed and did not save is detached before the
   outbox records the failure, so it is neither committed nor able to break that save.

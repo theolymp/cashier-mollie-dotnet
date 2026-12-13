@@ -336,10 +336,15 @@ Found by the security review of Managed dunning; none of it was introduced there
   change). Original finding:** the webhook saves the state, then dispatches. A throw answers 500, Mollie retries, and
   the retry finds nothing new, so neither the failed event nor the ones after it in that call are
   dispatched (first payment: `SubscriptionCreated`, `OrderPaymentPaid`, `FirstPaymentPaid`).
-  **Still open from it:** only `ChargebackReceived`, `SubscriptionPastDue` and
-  `SubscriptionPaymentRecovered` are stored in the same save as their state change; the others are
-  stored right after it (a failure later in the call still stores them, a process crash between the
-  saves does not). Retention of dispatched rows: `Outbox:RetentionDays`, default 30.
+  **Closed 2026-12-13 (unreleased):** every webhook event is now stored in the same save as its
+  state change; the status events and the activation went into the status save
+  (`OutboxTests.AStopRightAfterTheStatusSave_LosesNoPaymentEvent`, red with the old
+  `WebhookService`, as was the updated `AFailureLaterInTheCall…`). Side effect: dispatch order
+  within one call changed (status events before past-due and chargeback). Review (Sonnet, no
+  Critical/High): the stored payload held the state of the earlier save while the live dispatch
+  reported the final state; now refreshed, and the lease renewed, right before dispatch
+  (`TheStoredEventReportsTheStateTheLiveDispatchReported`, red without). Known: a payment saved
+  `paid` by an older version with its subscription still pending is not activated by a repeat. Retention of dispatched rows: `Outbox:RetentionDays`, default 30.
   **Final status at creation — measured and FIXED 2026-12-05 (unreleased):** four mandate charges
   stored Mollie's answer as their status (`ChargeBuilder`, MollieNative first cycle and upgrade,
   Managed cycle charge), and none dispatched a payment event, so a charge paid or declined at once
