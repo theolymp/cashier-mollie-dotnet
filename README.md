@@ -96,7 +96,7 @@ CashierMollie provides a fluent, expressive API for managing [Mollie](https://ww
 
 - [.NET 10](https://dotnet.microsoft.com/download) or later. The package ships builds for net10.0 and net11.0
 - [Entity Framework Core 10](https://www.nuget.org/packages/Microsoft.EntityFrameworkCore)
-- [Mollie.Api 4.20+](https://www.nuget.org/packages/Mollie.Api)
+- [Mollie.Api 5.1+](https://www.nuget.org/packages/Mollie.Api) (Mollie.Api 4 up to CashierMollie 0.6.0-beta.10)
 - A [Mollie account](https://www.mollie.com/signup) with recurring payments enabled
 
 ## Installation

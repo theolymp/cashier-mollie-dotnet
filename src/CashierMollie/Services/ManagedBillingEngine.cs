@@ -588,8 +588,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
 
                     // What Mollie holds is what was charged; the price or coupon may have changed
                     // since the interrupted pass computed it.
-                    if (decimal.TryParse(recovered.Amount?.Value, System.Globalization.NumberStyles.Number,
-                            System.Globalization.CultureInfo.InvariantCulture, out var held) && held != net)
+                    if (recovered.Amount?.Value is { } held && held != net)
                     {
                         LogRecoveredAmountDiffers(item.Id, recovered.Id, held, net);
                         net = held;
