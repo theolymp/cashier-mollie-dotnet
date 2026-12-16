@@ -181,7 +181,8 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
 
         if (price == null)
         {
-            // Mandate-only: unchanged since 0.5.0. Local and active, nothing registered at Mollie.
+            // Mandate-only: local and active, nothing registered at Mollie.
+            subscription.CycleStartedAt = DateTimeOffset.UtcNow;
             await ActivateAsync(subscription, owner.Id, ct);
             return new SubscriptionResult<TKey>(subscription, null, false);
         }
@@ -278,23 +279,50 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             return new SubscriptionResult<TKey>(subscription, null, false);
         }
 
-        subscription.Status = SubscriptionStatus.Active;
-        await _db.SaveChangesAsync(ct);
-        await _eventDispatcher.DispatchAsync(new SubscriptionCreated<TKey>(subscription, owner.Id), ct);
-
+        await ActivateAsync(subscription, owner.Id, ct);
         return new SubscriptionResult<TKey>(subscription, null, false);
     }
 
     private OutboxService<TKey> Outbox() =>
         new(_db, _eventDispatcher, _options.Outbox, _logger, _time);
 
+    /// <summary>
+    /// Activates a created subscription and reports it. The event is stored in the same save as the
+    /// activation and dispatched through the outbox: a throwing handler is retried later and does
+    /// not make the create throw, as a caller would then create the subscription again (on a trial
+    /// with a mandate, a second subscription registered at Mollie).
+    /// </summary>
     private async Task ActivateAsync(Subscription<TKey> subscription, TKey ownerId, CancellationToken ct)
     {
+        var outbox = Outbox();
         subscription.Status = SubscriptionStatus.Active;
-        subscription.CycleStartedAt = DateTimeOffset.UtcNow;
-        await _db.SaveChangesAsync(ct);
-        await _eventDispatcher.DispatchAsync(new SubscriptionCreated<TKey>(subscription, ownerId), ct);
+        await outbox.RecordAsync(new SubscriptionCreated<TKey>(subscription, ownerId),
+            $"SubscriptionCreated:{subscription.Id}", ct, withStateSave: true);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch
+        {
+            await outbox.SaveAfterFailureAsync();
+            throw;
+        }
+
+        try
+        {
+            await outbox.DispatchRecordedAsync(ct, afterCharge: true);
+        }
+        // The state is saved: only the caller's own cancellation goes through. A handler's timeout
+        // (TaskCanceledException) would otherwise make the create throw and be repeated.
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            LogCreatedEventFailed(subscription.Id, ex);
+        }
     }
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Subscription {SubscriptionId} is created, but dispatching SubscriptionCreated failed")]
+    private partial void LogCreatedEventFailed(long subscriptionId, Exception ex);
 
     /// <inheritdoc />
     public async Task CancelSubscriptionAsync(Subscription<TKey> subscription, bool immediately,

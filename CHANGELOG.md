@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A throwing `SubscriptionCreated` handler no longer makes a create throw after the subscription
+  is saved.** This applies to the MollieNative trial with a mandate (already registered at Mollie by
+  then), MollieNative mandate-only, and Managed with a mandate. A caller that retried such a create
+  made a second subscription; on the trial path Mollie would later charge both. The event is now
+  stored in the same save as the activation and dispatched through the outbox, so a failed handler
+  is retried. A handler's timeout (`TaskCanceledException`) counts as a failed handler; only the
+  caller's own cancellation goes through. **Behaviour change with the outbox off:** the handler's
+  exception is now logged instead of thrown, as on the paths that charge.
 - **The default engine's outbox follows a registered `TimeProvider`.** `MollieBillingEngine` took
   the system clock for the lease and retry delay of its recorded events, while `ManagedBillingEngine`
   already took the registered one. A new constructor overload takes the clock; `AddCashierMollie`

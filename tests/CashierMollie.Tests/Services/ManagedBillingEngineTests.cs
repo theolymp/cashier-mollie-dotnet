@@ -84,6 +84,26 @@ public class ManagedBillingEngineTests : IDisposable
     }
 
     [Fact]
+    public async Task CreateSubscriptionAsync_WithMandate_AThrowingHandlerDoesNotFailTheCall_AndTheEventFollows()
+    {
+        // A create that threw would be repeated, and the repeat would schedule a second subscription.
+        _dispatcher.DispatchAsync(Arg.Any<SubscriptionCreated<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("handler down")));
+
+        var result = await _engine.CreateSubscriptionAsync(new TestBillable("u1", "cst_test", "mdt_test"),
+            "default", "pro", new SubscriptionOptions());
+
+        Assert.Equal(SubscriptionStatus.Active, (await _db.Subscriptions.AsNoTracking().SingleAsync()).Status);
+        Assert.Single(_db.OrderItems.AsNoTracking());
+        var waiting = Assert.Single(_db.OutboxEvents.AsNoTracking(), e => e.DispatchedAt == null);
+        Assert.Equal($"SubscriptionCreated:{result.Subscription.Id}", waiting.DedupKey);
+        _dispatcher.DispatchAsync(Arg.Any<SubscriptionCreated<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+        Assert.Equal(1, await new OutboxService<string>(_db, _dispatcher, Options.Create(new CashierMollieOptions()),
+            NullLogger<OutboxService<string>>.Instance, new LaterClock(DateTimeOffset.UtcNow.AddHours(2))).ProcessAsync());
+    }
+
+    [Fact]
     public async Task CreateSubscriptionAsync_WithoutMandate_RequiresCheckout()
     {
         var owner = new TestBillable("u2", "cst_new", null);
