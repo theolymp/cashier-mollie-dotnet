@@ -41,10 +41,10 @@ public class MetadataReachesMollieTests : IDisposable
 
         _payments.CreatePaymentAsync(Arg.Any<PaymentRequest>(), Arg.Any<bool>(),
                 Arg.Any<CancellationToken>())
-            .Returns(Substitute.For<PaymentResponse>());
+            .Returns(MollieOk.Of(Substitute.For<PaymentResponse>()));
         _subscriptions.CreateSubscriptionAsync(Arg.Any<string>(), Arg.Any<SubscriptionRequest>(),
                 Arg.Any<CancellationToken>())
-            .Returns(Substitute.For<SubscriptionResponse>());
+            .Returns(MollieOk.Of(Substitute.For<SubscriptionResponse>()));
     }
 
     private PaymentRequest CapturedPayment() =>

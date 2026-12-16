@@ -1,3 +1,4 @@
+using CashierMollie.Tests.TestHelpers;
 using System.Globalization;
 using CashierMollie.Interfaces;
 using CashierMollie.Services;
@@ -10,7 +11,8 @@ namespace CashierMollie.Tests.Services;
 
 /// <summary>
 /// The string Mollie receives for an amount -- the one place where our four decimal places become
-/// the currency's two (or none).
+/// the currency's two (or none). Asserted on the JSON <c>Amount</c> serialises to, which is the
+/// wire: since Mollie.Api 5 its <c>Value</c> is a <c>decimal</c> and the rounding is ours.
 /// </summary>
 /// <remarks>
 /// Every money column holds four places (<c>decimal(18,4)</c>), so a discounted price such as
@@ -52,7 +54,7 @@ public class MollieAmountWireFormatTests
 
         IPaymentClient paymentClient = Substitute.For<IPaymentClient>();
         paymentClient.CreatePaymentAsync(Arg.Any<PaymentRequest>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(Substitute.For<PaymentResponse>());
+            .Returns(MollieOk.Of(Substitute.For<PaymentResponse>()));
         IMollieClientService sut = new MollieClientService(
             Substitute.For<ICustomerClient>(), paymentClient, Substitute.For<ISubscriptionClient>(),
             Substitute.For<IMandateClient>(), Substitute.For<IRefundClient>());
@@ -69,8 +71,10 @@ public class MollieAmountWireFormatTests
             CultureInfo.CurrentCulture = previous;
         }
 
-        await paymentClient.Received(1).CreatePaymentAsync(
-            Arg.Is<PaymentRequest>(r => r.Amount.Currency == currency && r.Amount.Value == wire),
+        _ = await paymentClient.Received(1).CreatePaymentAsync(
+            Arg.Is<PaymentRequest>(r => r.Amount.Currency == currency
+                && System.Text.Json.JsonSerializer.Serialize(r.Amount, (System.Text.Json.JsonSerializerOptions?)null)
+                    == $$"""{"currency":"{{currency}}","value":"{{wire}}"}"""),
             Arg.Any<bool>(), Arg.Any<CancellationToken>());
     }
 }

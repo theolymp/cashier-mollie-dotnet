@@ -1,3 +1,4 @@
+using CashierMollie.Tests.TestHelpers;
 using CashierMollie.Interfaces;
 using CashierMollie.Services;
 using Mollie.Api.Client.Abstract;
@@ -40,10 +41,10 @@ public class MollieClientServiceTests
         match.CreatedAt = local;
         match.Metadata = """{"cashier_order_item":"7-1","tenant":"acme"}""";
         _customerClient.GetCustomerPaymentListAsync(default!, default, default, default, default, default)
-            .ReturnsForAnyArgs(new Mollie.Api.Models.List.Response.ListResponse<PaymentResponse>
+            .ReturnsForAnyArgs(MollieOk.Of(new Mollie.Api.Models.List.Response.ListResponse<PaymentResponse>
             {
                 Count = 2, Items = [other, match], Links = null!,
-            });
+            }));
 
         var found = await _sut.FindCustomerPaymentAsync("cst_1", "cashier_order_item", "7-1",
             DateTimeOffset.UtcNow.AddDays(-1));
@@ -60,7 +61,7 @@ public class MollieClientServiceTests
         // "Not found" would let the engine charge the item again; past the cap the lookup cannot know.
         var calls = 0;
         _customerClient.GetCustomerPaymentListAsync(default!, default, default, default, default, default)
-            .ReturnsForAnyArgs(_ => PageOfRecentPayments($"tr_{++calls}"));
+            .ReturnsForAnyArgs(_ => MollieOk.Of(PageOfRecentPayments($"tr_{++calls}")));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => _sut.FindCustomerPaymentAsync(
             "cst_1", "cashier_order_item", "7-1", DateTimeOffset.UtcNow.AddDays(-1)));
@@ -72,7 +73,7 @@ public class MollieClientServiceTests
     {
         var calls = 0;
         _customerClient.GetCustomerPaymentListAsync(default!, default, default, default, default, default)
-            .ReturnsForAnyArgs(_ => { calls++; return PageOfRecentPayments("tr_same"); });
+            .ReturnsForAnyArgs(_ => { calls++; return MollieOk.Of(PageOfRecentPayments("tr_same")); });
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => _sut.FindCustomerPaymentAsync(
             "cst_1", "cashier_order_item", "7-1", DateTimeOffset.UtcNow.AddDays(-1)));
@@ -83,7 +84,7 @@ public class MollieClientServiceTests
     public async Task FindCustomerPaymentAsync_StopsWhenTheNextLinkHasNoCursor()
     {
         _customerClient.GetCustomerPaymentListAsync(default!, default, default, default, default, default)
-            .ReturnsForAnyArgs(_ => PageOfRecentPayments(""));
+            .ReturnsForAnyArgs(_ => MollieOk.Of(PageOfRecentPayments("")));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => _sut.FindCustomerPaymentAsync(
             "cst_1", "cashier_order_item", "7-1", DateTimeOffset.UtcNow.AddDays(-1)));
@@ -118,7 +119,7 @@ public class MollieClientServiceTests
         var expected = Substitute.For<CustomerResponse>();
         expected.Id = "cst_test";
         _customerClient.CreateCustomerAsync(Arg.Any<CustomerRequest>(), Arg.Any<CancellationToken>())
-            .Returns(expected);
+            .Returns(MollieOk.Of(expected));
 
         var result = await _sut.CreateCustomerAsync("Test User", "test@example.com");
 
@@ -131,13 +132,13 @@ public class MollieClientServiceTests
         var expected = Substitute.For<PaymentResponse>();
         expected.Id = "tr_test";
         _paymentClient.CreatePaymentAsync(Arg.Any<PaymentRequest>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(expected);
+            .Returns(MollieOk.Of(expected));
 
         var result = await _sut.CreateFirstPaymentAsync(
             "cst_test", 9.99m, "EUR", "Test", "https://redirect", "https://webhook");
 
         Assert.Equal("tr_test", result.Id);
-        await _paymentClient.Received(1).CreatePaymentAsync(
+        _ = await _paymentClient.Received(1).CreatePaymentAsync(
             Arg.Is<PaymentRequest>(r => r.SequenceType == SequenceType.First),
             Arg.Any<bool>(), Arg.Any<CancellationToken>());
     }
@@ -148,13 +149,13 @@ public class MollieClientServiceTests
         var expected = Substitute.For<PaymentResponse>();
         expected.Id = "tr_recurring";
         _paymentClient.CreatePaymentAsync(Arg.Any<PaymentRequest>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(expected);
+            .Returns(MollieOk.Of(expected));
 
         var result = await _sut.CreateRecurringPaymentAsync(
             "cst_test", "mdt_test", 9.99m, "EUR", "Test", "https://webhook");
 
         Assert.Equal("tr_recurring", result.Id);
-        await _paymentClient.Received(1).CreatePaymentAsync(
+        _ = await _paymentClient.Received(1).CreatePaymentAsync(
             Arg.Is<PaymentRequest>(r => r.SequenceType == SequenceType.Recurring),
             Arg.Any<bool>(), Arg.Any<CancellationToken>());
     }

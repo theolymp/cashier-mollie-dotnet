@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- **Mollie.Api 4.20.0 -> 5.1.1**, which reaches you transitively. This breaks code that uses
+  Mollie.Api types itself, including callers and implementers of `IMollieClientService`, whose
+  methods return them. Our signatures are unchanged. What changes in your code:
+  - `Amount.Value` is a `decimal`, not a string: drop the `decimal.Parse`.
+  - `CreatedAt` is a `DateTimeOffset`; `StartDate` and `NextPaymentDate` of a subscription are
+    `DateOnly?`.
+  - A Mollie.Api client you call directly returns `MollieResult<T>` and **never throws**: call
+    `EnsureSuccess()`. Mollie.Api ships an analyzer (`MOLLIE001`) that flags an unused result.
+  - A project that pins Mollie.Api 4 itself gets a downgrade error (NU1605) until it moves to 5.
+  `IMollieClientService` still throws `MollieApiException` on an error from Mollie, as before; every
+  one of its 17 methods is pinned by a test.
+- **The amount sent to Mollie is rounded by this library.** Mollie.Api 5 no longer rounds (it would
+  send `8.4915` as is, which Mollie refuses). The rule is unchanged from Mollie.Api 4.20.0, measured
+  over all 19 currencies it names: half away from zero, 0 places for JPY and ISK, 2 for the rest.
+  The wire-format tests pass with their expected strings unchanged. `FakeMollieClient` rounds the
+  same way.
+
 ### Fixed
 
 - **A throwing `SubscriptionCreated` handler no longer makes a create throw after the subscription

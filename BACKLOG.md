@@ -978,6 +978,17 @@ pinned wire-amount tests green **unchanged**, a CHANGELOG entry for consumers (t
 `IMollieClientService` returns Mollie.Api types, so this is a breaking change for anyone who
 implements or calls it), and a version of its own. PR #55 stays open as the tracker.
 
+**Built on branch `chore/mollie-api-5` (2026-12-16), not merged, not tagged.** Root chose option A:
+keep the `IMollieClientService` signatures and unwrap `MollieResult` inside with `EnsureSuccess()`.
+The contract change waits for Robin's decision. Measured: Mollie.Api 5 never throws from a client
+call and **no longer rounds amounts** (`8.4915` would go out as is). `WireAmount` rounds the way
+4.20.0 did, and the 14 wire-amount tests pass with their expected strings unchanged. A theory
+covers all 17 facade methods for an error result from Mollie, with a completeness check. Sabotage
+was run both ways: without rounding, 12 wire cases fail; without `EnsureSuccess`, the matching
+error case fails. Both known consumers break on v5 (one parses `Amount.Value` as a string, both pin
+or reference Mollie.Api themselves), so the release needs a version of its own and a migration
+note for each consumer.
+
 ### Dependency updates: Dependabot, plus a monthly check of the service images (2026-12-12)
 
 Renovate never ran here (no app installed, no PR, no dashboard). Root decided on Dependabot instead

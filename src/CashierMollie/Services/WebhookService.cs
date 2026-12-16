@@ -146,7 +146,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
 
         // Parse chargeback amount once (reused in idempotency check and processing)
         decimal? mollieChargebackAmount = molliePayment.AmountChargedBack != null
-            ? decimal.Parse(molliePayment.AmountChargedBack.Value, CultureInfo.InvariantCulture)
+            ? molliePayment.AmountChargedBack.Value
             : null;
 
         // Check if there's anything new to process
@@ -406,7 +406,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             }
         }
 
-        decimal charged = decimal.Parse(molliePayment.Amount.Value, CultureInfo.InvariantCulture);
+        decimal charged = molliePayment.Amount.Value;
         if (subscription.PriceNet.HasValue)
         {
             decimal expected = NativeSubscriptions.GrossPerCycle(subscription);
@@ -445,13 +445,8 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         _ => false,
     };
 
-    /// <summary>Mollie's creation time as UTC, whatever kind the deserialiser gave it.</summary>
-    private static DateTimeOffset? DueDate(DateTime? createdAt) => createdAt switch
-    {
-        null => null,
-        { Kind: DateTimeKind.Local } d => new DateTimeOffset(d.ToUniversalTime(), TimeSpan.Zero),
-        { } d => new DateTimeOffset(DateTime.SpecifyKind(d, DateTimeKind.Utc), TimeSpan.Zero),
-    };
+    /// <summary>Mollie's creation time as UTC.</summary>
+    private static DateTimeOffset? DueDate(DateTimeOffset? createdAt) => createdAt?.ToUniversalTime();
 
     private async Task EnsureRegisteredAtMollieAsync(Payment<TKey> payment, CancellationToken ct)
     {

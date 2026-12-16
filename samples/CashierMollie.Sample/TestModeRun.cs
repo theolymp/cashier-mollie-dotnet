@@ -178,13 +178,13 @@ internal static class TestModeRun
 
         // A SEPA mandate created through the API: no checkout needed to get a customer that
         // Mollie can charge. In test mode the resulting debits wait for their outcome to be set.
-        var mandate = await sp.GetRequiredService<IMandateClient>().CreateMandateAsync(customer.MollieCustomerId!,
+        var mandate = (await sp.GetRequiredService<IMandateClient>().CreateMandateAsync(customer.MollieCustomerId!,
             new SepaDirectDebitMandateRequest
             {
                 Method = Mollie.Api.Models.Payment.PaymentMethod.DirectDebit,
                 ConsumerName = customer.Name,
                 ConsumerAccount = config["TestMode:ConsumerAccount"] ?? "NL55INGB0000000000",
-            });
+            })).EnsureSuccess();
         customer.MollieMandateId = mandate.Id;
         await db.SaveChangesAsync();
 
@@ -215,7 +215,7 @@ internal static class TestModeRun
         // HandlePaymentAsync is idempotent, so feeding a payment again changes nothing.
         using (var scope = any.CreateScope())
         {
-            var list = await scope.ServiceProvider.GetRequiredService<IPaymentClient>().GetPaymentListAsync(limit: 250);
+            var list = (await scope.ServiceProvider.GetRequiredService<IPaymentClient>().GetPaymentListAsync(limit: 250)).EnsureSuccess();
             foreach (var payment in list.Items.Where(p => p.CustomerId != null && byMollieId.ContainsKey(p.CustomerId)).Reverse())
             {
                 using var inner = providerFor(byMollieId[payment.CustomerId!]).CreateScope();
@@ -474,7 +474,7 @@ internal static class TestModeRun
         await CheckAsync(db, scenario, "refund booked at Mollie", expectedGross, atMollie);
     }
 
-    private static decimal ParseAmount(string value) => decimal.Parse(value, NumberStyles.Number, CultureInfo.InvariantCulture);
+    private static decimal ParseAmount(decimal value) => value;
 
     private static async Task CheckAsync<T>(SampleDbContext db, string scenario, string check, T expected, T actual)
     {

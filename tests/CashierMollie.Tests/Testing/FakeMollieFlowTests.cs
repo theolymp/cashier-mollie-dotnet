@@ -95,7 +95,7 @@ public sealed class FakeMollieFlowTests : IDisposable
         Assert.Equal(SubscriptionStatus.Pending, result.Subscription.Status);
         var checkout = _mollie.Payments.Single();
         Assert.Equal(result.CheckoutUrl, FakeMollieClient.CheckoutUrl(checkout));
-        Assert.Equal("11.89", checkout.Amount.Value);
+        Assert.Equal(11.89m, checkout.Amount.Value);
 
         _mollie.SetPaymentStatus(checkout.Id, "paid");
         await Webhook(checkout.Id);
@@ -104,14 +104,14 @@ public sealed class FakeMollieFlowTests : IDisposable
         Assert.True(sub.IsActive());
         var atMollie = Assert.Single(_mollie.Subscriptions);
         Assert.Equal(sub.MollieSubscriptionId, atMollie.Id);
-        Assert.Equal("11.89", atMollie.Amount.Value);
+        Assert.Equal(11.89m, atMollie.Amount.Value);
         Assert.Equal("1 month", atMollie.Interval);
         Assert.Equal(checkout.MandateId, atMollie.MandateId);
         // The calendar month, clamped: activated on the 31st, Mollie starts on the 30th/28th.
         var today = DateTime.UtcNow.Date;
         var next = today.AddMonths(1);
         Assert.Equal(new DateTime(next.Year, next.Month, Math.Min(today.Day, DateTime.DaysInMonth(next.Year, next.Month))),
-            atMollie.StartDate!.Value.Date);
+            atMollie.StartDate!.Value.ToDateTime(TimeOnly.MinValue));
         Assert.Equal(atMollie.StartDate.Value.Day, sub.CycleAnchorDay);
     }
 
@@ -120,7 +120,7 @@ public sealed class FakeMollieFlowTests : IDisposable
     {
         await PaidSubscription("pro");
         await With(sp => sp.GetRequiredService<ICashierService<string>>().SwapAsync(_owner, "main", "starter"));
-        Assert.Equal("5.94", _mollie.Subscriptions.Single().Amount.Value);
+        Assert.Equal(5.94m, _mollie.Subscriptions.Single().Amount.Value);
         Assert.Equal("pro", (await Sub("main")).Plan);
 
         var cycle = _mollie.ChargeSubscription(_mollie.Subscriptions.Single().Id);
@@ -151,9 +151,9 @@ public sealed class FakeMollieFlowTests : IDisposable
         Assert.Equal(Money.Gross(9.99m - credit, 19m), result.ChargedGross);
         Assert.Empty(result.Incomplete);
         Assert.Equal("canceled", _mollie.Subscriptions.Single(s => s.Id == starter.MollieSubscriptionId).Status);
-        Assert.Equal("11.89", _mollie.Subscriptions.Single(s => s.Id == result.Subscription.MollieSubscriptionId).Amount.Value);
+        Assert.Equal(11.89m, _mollie.Subscriptions.Single(s => s.Id == result.Subscription.MollieSubscriptionId).Amount.Value);
         var charge = _mollie.Payments[^1];
-        Assert.Equal(result.ChargedGross.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture), charge.Amount.Value);
+        Assert.Equal(result.ChargedGross, charge.Amount.Value);
         Assert.Contains(_events, e => e is SubscriptionUpgraded<string>);
     }
 
@@ -309,7 +309,7 @@ public sealed class FakeMollieFlowTests : IDisposable
         Assert.InRange(length, 28, 31);
         Assert.Equal(0m, result.UnrefundedNet);
         var refund = Assert.Single(_mollie.Refunds);
-        Assert.Equal(result.RefundedGross.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture), refund.Amount.Value);
+        Assert.Equal(result.RefundedGross, refund.Amount.Value);
         Assert.Equal("canceled", _mollie.Subscriptions.Single().Status);
     }
 
