@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **The default engine's outbox follows a registered `TimeProvider`.** `MollieBillingEngine` took
+  the system clock for the lease and retry delay of its recorded events, while `ManagedBillingEngine`
+  already took the registered one. A new constructor overload takes the clock; `AddCashierMollie`
+  uses it. The constructor without a `TimeProvider` remains and keeps the system clock.
 - **A webhook that stopped right after saving the payment's new status no longer loses its
   events.** `OrderPaymentPaid`, `OrderPaymentFailed`, `FirstPaymentPaid`, `FirstPaymentFailed` and
   `SubscriptionCreated` were stored in a later save; Mollie's repeat of the webhook found the

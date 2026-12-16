@@ -364,9 +364,12 @@ Found by the security review of Managed dunning; none of it was introduced there
   by the `AThrowing*` tests in `NativeBillingTests` and `ManagedBillingEngineTests` (three
   sabotages red). Review (Sonnet, no Critical/High): with the outbox off, a throwing handler after
   a charge no longer skips the events after it (`Upgrade_WithTheOutboxOff_…`, sabotage red); a
-  failed outbox save detaches its rows. Still open (Low): `MollieBillingEngine` uses
-  `TimeProvider.System` for its outbox (Managed takes an injected clock); the trial and checkout
-  paths of create still dispatch directly (nothing is charged there).
+  failed outbox save detaches its rows. Closed 2026-12-16 (unreleased): `MollieBillingEngine`
+  takes the registered `TimeProvider` for its outbox through a new constructor overload
+  (`NativeBillingTests.AThrowingHandler_IsRetriedOnTheInjectedClock`, red with the system clock;
+  `DunningClockTests.TheDefaultEngineResolvesWithTheRegisteredClock`, red with a throwing clock
+  constructor). Still open (Low): the trial and checkout paths of create still dispatch directly
+  (nothing is charged there).
   **`ChargeBuilder` — FIXED 2026-12-05 (unreleased):** a throw after the charge made `CreateAsync`
   throw for a charge that exists, and a retrying caller charged again. Now its events go through the
   outbox (a throwing handler is logged and retried, `CreateAsync` returns), and

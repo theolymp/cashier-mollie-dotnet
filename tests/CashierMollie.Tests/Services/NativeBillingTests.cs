@@ -389,6 +389,31 @@ public sealed class NativeBillingTests : IDisposable
     }
 
     [Fact]
+    public async Task AThrowingHandler_IsRetriedOnTheInjectedClock()
+    {
+        var clock = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var engine = new MollieBillingEngine<string>(_db, _mollie, _events, Options.Create(_options),
+            new CouponService<string>(_db, Substitute.For<ICouponRepository>(), _events),
+            _prices, _refunds, NullLogger<MollieBillingEngine<string>>.Instance, new LaterClock(clock));
+        Throws<SubscriptionCreated<string>>();
+
+        await engine.CreateSubscriptionAsync(new TestBillable("u1", "cst_1", "mdt_1"), "pro", "pro",
+            new SubscriptionOptions());
+
+        // One failed attempt waits one minute, counted from the engine's clock, not the system's.
+        var waiting = Assert.Single(_db.OutboxEvents.AsNoTracking(), e => e.DispatchedAt == null);
+        Assert.Equal(clock.AddMinutes(1), waiting.LockedUntil);
+    }
+
+    [Fact]
+    public void TheClock_IsRequired()
+    {
+        Assert.Throws<ArgumentNullException>(() => new MollieBillingEngine<string>(_db, _mollie, _events,
+            Options.Create(_options), new CouponService<string>(_db, Substitute.For<ICouponRepository>(), _events),
+            _prices, _refunds, NullLogger<MollieBillingEngine<string>>.Instance, null!));
+    }
+
+    [Fact]
     public async Task Create_WithMandate_AThrowingHandlerDoesNotFailTheCall_AndTheEventFollows()
     {
         Throws<SubscriptionCreated<string>>();

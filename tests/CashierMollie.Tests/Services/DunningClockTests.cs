@@ -101,6 +101,27 @@ public sealed class DunningClockTests : IDisposable
         sp.GetRequiredService<CashierDbContext<string>>().Subscriptions.SingleAsync(s => s.Id == id));
 
     [Fact]
+    public void TheDefaultEngineResolvesWithTheRegisteredClock()
+    {
+        // Two public constructors: the container must pick the one with the clock, not fail on them.
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["CashierMollie:WebhookUrl"] = "https://shop.example/cashier/webhook",
+        }).Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(config);
+        services.AddSingleton<TimeProvider>(new FixedClock(Now));
+        string db = Guid.NewGuid().ToString();
+        services.AddCashierMollie<string>(config, o => o.UseInMemoryDatabase(db));
+        services.AddFakeMollie();
+        using var sp = services.BuildServiceProvider();
+        using var scope = sp.CreateScope();
+
+        Assert.IsType<MollieBillingEngine<string>>(scope.ServiceProvider.GetRequiredService<IBillingEngine<string>>());
+    }
+
+    [Fact]
     public async Task ARefusedChargeIsPastDueFromTheClock()
     {
         var id = await SeedDueAsync("mdt_unknown"); // the fake refuses it with a 422

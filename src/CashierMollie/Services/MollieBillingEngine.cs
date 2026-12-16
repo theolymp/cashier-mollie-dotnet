@@ -37,6 +37,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     private readonly IPlanPriceResolver<TKey> _prices;
     private readonly IRefundService<TKey> _refunds;
     private readonly ILogger<MollieBillingEngine<TKey>> _logger;
+    private readonly TimeProvider _time = TimeProvider.System;
 
     /// <summary>
     /// Initializes a new instance of <see cref="MollieBillingEngine{TKey}"/>.
@@ -68,6 +69,26 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         _prices = prices;
         _refunds = refunds;
         _logger = logger;
+    }
+
+    /// <summary>
+    /// As the constructor without it, with the clock of the event outbox: the lease of a recorded
+    /// event and the retry delay after a handler failed. Billing cycles still read the system clock.
+    /// </summary>
+    public MollieBillingEngine(
+        CashierDbContext<TKey> db,
+        IMollieClientService mollieClient,
+        ICashierEventDispatcher eventDispatcher,
+        IOptions<CashierMollieOptions> options,
+        ICouponService<TKey> coupons,
+        IPlanPriceResolver<TKey> prices,
+        IRefundService<TKey> refunds,
+        ILogger<MollieBillingEngine<TKey>> logger,
+        TimeProvider time)
+        : this(db, mollieClient, eventDispatcher, options, coupons, prices, refunds, logger)
+    {
+        ArgumentNullException.ThrowIfNull(time);
+        _time = time;
     }
 
     /// <inheritdoc />
@@ -265,7 +286,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     }
 
     private OutboxService<TKey> Outbox() =>
-        new(_db, _eventDispatcher, _options.Outbox, _logger, TimeProvider.System);
+        new(_db, _eventDispatcher, _options.Outbox, _logger, _time);
 
     private async Task ActivateAsync(Subscription<TKey> subscription, TKey ownerId, CancellationToken ct)
     {
