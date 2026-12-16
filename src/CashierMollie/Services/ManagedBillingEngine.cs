@@ -176,10 +176,31 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
             };
             _db.OrderItems.Add(firstItem);
 
-            await _db.SaveChangesAsync(ct);
+            // Stored in the same save and dispatched through the outbox: a throwing handler must not
+            // make this call throw, as a caller would then create (and later charge) a second one.
+            var outbox = new OutboxService<TKey>(_db, _eventDispatcher, _options.Outbox, _logger, _time);
+            await outbox.RecordAsync(new SubscriptionCreated<TKey>(subscription, owner.Id),
+                $"SubscriptionCreated:{subscription.Id}", ct, withStateSave: true);
+            try
+            {
+                await _db.SaveChangesAsync(ct);
+            }
+            catch
+            {
+                await outbox.SaveAfterFailureAsync();
+                throw;
+            }
 
-            await _eventDispatcher.DispatchAsync(
-                new SubscriptionCreated<TKey>(subscription, owner.Id), ct);
+            try
+            {
+                await outbox.DispatchRecordedAsync(ct, afterCharge: true);
+            }
+            // The state is saved: only the caller's own cancellation goes through. A handler's
+            // timeout (TaskCanceledException) would otherwise make the create throw and be repeated.
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                LogCreatedEventFailed(subscription.Id, ex);
+            }
         }
 
         return new SubscriptionResult<TKey>(subscription, checkoutUrl, requiresAction);
@@ -968,6 +989,10 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "Order item {OrderItemId}: the failed lookup could not be counted")]
     private partial void LogFailedLookupNotCounted(long orderItemId, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Subscription {SubscriptionId} is created, but dispatching SubscriptionCreated failed")]
+    private partial void LogCreatedEventFailed(long subscriptionId, Exception ex);
 
     /// <summary>Metadata key every Managed cycle charge carries at Mollie; reserved.</summary>
     public const string ChargeMetadataKey = "cashier_order_item";

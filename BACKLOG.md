@@ -368,8 +368,15 @@ Found by the security review of Managed dunning; none of it was introduced there
   takes the registered `TimeProvider` for its outbox through a new constructor overload
   (`NativeBillingTests.AThrowingHandler_IsRetriedOnTheInjectedClock`, red with the system clock;
   `DunningClockTests.TheDefaultEngineResolvesWithTheRegisteredClock`, red with a throwing clock
-  constructor). Still open (Low): the trial and checkout paths of create still dispatch directly
-  (nothing is charged there).
+  constructor). Closed 2026-12-16 (unreleased): the MollieNative trial and mandate-only paths and
+  Managed's direct activation store `SubscriptionCreated` in the activation's save and dispatch it
+  through the outbox (the checkout path dispatches nothing; the webhook reports it). A create that
+  threw was repeated by callers: a second subscription, on the trial path a second one at Mollie.
+  Known-negative: main's engines, 3 of 3 red; a handler timeout red with the old
+  `OperationCanceledException` filter. Review (Sonnet, no Critical/High): the timeout case fixed;
+  with the outbox off a handler's exception is now only logged (CHANGELOG). Open from it (Low,
+  shared with the webhook and charge paths): a save whose commit is ambiguous drops the event row
+  in `SaveAfterFailureAsync`.
   **`ChargeBuilder` — FIXED 2026-12-05 (unreleased):** a throw after the charge made `CreateAsync`
   throw for a charge that exists, and a retrying caller charged again. Now its events go through the
   outbox (a throwing handler is logged and retried, `CreateAsync` returns), and

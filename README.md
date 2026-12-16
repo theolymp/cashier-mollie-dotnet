@@ -1017,6 +1017,11 @@ stays with `LastError` and an error is logged.
 `ChargeRecordingFailed`, `ChargeLookupFailed`): these do not use the outbox. The exception is logged, and the event is
 not repeated. Catch inside your handler, and keep your own record of work that must be retried.
 
+**Creating a subscription:** when it is active at once (a mandate exists, a trial with a mandate,
+or mandate-only), `SubscriptionCreated` is stored in the same save as the activation and dispatched
+through the outbox. A throwing handler does not make the create throw, as a repeated create would
+make a second subscription; the event is retried. With the outbox off the exception is logged.
+
 ## Database Schema
 
 CashierMollie creates eight tables via the `ApplyCashierMollie<TKey>()` model builder extension:

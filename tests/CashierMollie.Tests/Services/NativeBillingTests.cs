@@ -389,6 +389,49 @@ public sealed class NativeBillingTests : IDisposable
     }
 
     [Fact]
+    public async Task Create_OnTrialWithMandate_AThrowingHandlerDoesNotFailTheCall_AndTheEventFollows()
+    {
+        // Mollie holds the subscription by then: a create that threw would be repeated, and the
+        // repeat would register a second one at Mollie.
+        Throws<SubscriptionCreated<string>>();
+
+        var result = await _engine.CreateSubscriptionAsync(new TestBillable("u1", "cst_1", "mdt_1"), "pro", "pro",
+            new SubscriptionOptions { TrialDays = 7 });
+
+        Assert.Equal(SubscriptionStatus.Active, (await _db.Subscriptions.AsNoTracking().SingleAsync()).Status);
+        await CreateSubscriptionCalled(11.89m, "Plan pro", DateTimeOffset.UtcNow.AddDays(7));
+        Assert.Equal($"SubscriptionCreated:{result.Subscription.Id}", (await TheOneWaitingAsync()).DedupKey);
+    }
+
+    [Fact]
+    public async Task Create_OnTrialWithMandate_AHandlerTimingOutDoesNotFailTheCall()
+    {
+        _events.DispatchAsync(Arg.Any<SubscriptionCreated<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new TaskCanceledException("handler timed out")));
+
+        var result = await _engine.CreateSubscriptionAsync(new TestBillable("u1", "cst_1", "mdt_1"), "pro", "pro",
+            new SubscriptionOptions { TrialDays = 7 });
+
+        Assert.Equal(SubscriptionStatus.Active, result.Subscription.Status);
+        var waiting = Assert.Single(_db.OutboxEvents.AsNoTracking(), e => e.DispatchedAt == null);
+        Assert.Equal($"SubscriptionCreated:{result.Subscription.Id}", waiting.DedupKey);
+    }
+
+    [Fact]
+    public async Task Create_MandateOnly_AThrowingHandlerDoesNotFailTheCall_AndTheEventFollows()
+    {
+        Throws<SubscriptionCreated<string>>();
+
+        var result = await _engine.CreateSubscriptionAsync(new TestBillable("u1", "cst_1", "mdt_1"), "x", "pro",
+            new SubscriptionOptions { MandateOnly = true });
+
+        var stored = await _db.Subscriptions.AsNoTracking().SingleAsync();
+        Assert.Equal(SubscriptionStatus.Active, stored.Status);
+        Assert.NotNull(stored.CycleStartedAt);
+        Assert.Equal($"SubscriptionCreated:{result.Subscription.Id}", (await TheOneWaitingAsync()).DedupKey);
+    }
+
+    [Fact]
     public async Task AThrowingHandler_IsRetriedOnTheInjectedClock()
     {
         var clock = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
