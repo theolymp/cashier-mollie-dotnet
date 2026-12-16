@@ -1327,6 +1327,7 @@ Start it at the current time (`new FakeTimeProvider(DateTimeOffset.UtcNow)`, not
 2000) and only move it forward: cycle starts, trials and the end date of a plain cancellation
 still come from the system clock, and `HasAccess` compares those with the dunning clock. Register
 the fake in the test host only; everything in that container that takes a `TimeProvider` follows it.
+That includes the event outbox of both engines (lease and retry delay of a recorded event).
 
 ## Roadmap
 
