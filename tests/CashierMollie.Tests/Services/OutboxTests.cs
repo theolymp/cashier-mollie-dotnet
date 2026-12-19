@@ -1,3 +1,4 @@
+using System.Data.Common;
 using CashierMollie.Data;
 using CashierMollie.Events;
 using CashierMollie.Interfaces;
@@ -336,6 +337,93 @@ public sealed class OutboxTests
         // Saved after the event was first stored: only a refreshed row carries these.
         Assert.Equal(subscription.RowVersion, storedSubscription.GetProperty("RowVersion").GetUInt32());
         Assert.Equal(payment.UpdatedAt, storedPayment.GetProperty("UpdatedAt").GetDateTimeOffset());
+    }
+
+    /// <summary>
+    /// The chargeback's save in its own transaction, failing once around the commit: before it (the
+    /// database keeps nothing) or after it (the database keeps everything, the caller sees an error,
+    /// and EF still tracks the rows as unsaved). The second case is an ambiguous commit.
+    /// </summary>
+    private sealed class ChargebackCommitFails(bool afterCommit) : DbTransactionInterceptor
+    {
+        private bool _failed;
+
+        private bool Due(DbContext? context) => !_failed && context!.ChangeTracker.Entries<OutboxEvent>()
+            .Any(e => e.State == EntityState.Added
+                && e.Entity.DedupKey.StartsWith("ChargebackReceived", StringComparison.Ordinal));
+
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
+            TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+        {
+            if (!afterCommit && Due(eventData.Context))
+            {
+                _failed = true;
+                throw new DbUpdateException("commit refused");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+
+        public override Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default)
+        {
+            if (afterCommit && Due(eventData.Context))
+            {
+                _failed = true;
+                throw new DbUpdateException("connection lost after the commit");
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    [RequiresPostgresFact]
+    public Task AFailureAfterTheCommitDeliversTheChargebackOnce_Postgres() => ChargebackCommitFailure(afterCommit: true);
+
+    /// <summary>The known-negative: a commit refused stores nothing, and the repeat reports the chargeback.</summary>
+    [RequiresPostgresFact]
+    public Task AFailureBeforeTheCommitDeliversTheChargebackOnce_Postgres() => ChargebackCommitFailure(afterCommit: false);
+
+    private async Task ChargebackCommitFailure(bool afterCommit)
+    {
+        await using var pg = await PostgresTestServer.CreateAsync<string>();
+        _newContext = pg.NewContext;
+        {
+            // The chargeback's state and its event row go into the database in one commit, or neither
+            // does. After a commit the caller could not confirm, the call drops the row it still
+            // tracks as unsaved; the stored row is not touched, and the outbox delivers it once its
+            // lease runs out. Mollie's repeat of the webhook finds the amount stored and adds nothing.
+            await SeedFirstPaymentAsync();
+            var response = await _mollie.GetPaymentAsync("tr_first");
+            response.AmountChargedBack = new Mollie.Api.Models.Amount(Mollie.Api.Models.Currency.EUR, 5.00m);
+
+            await using (var db = pg.NewContext([new ChargebackCommitFails(afterCommit)]))
+            {
+                db.Database.AutoTransactionBehavior = AutoTransactionBehavior.Always;
+                await Assert.ThrowsAsync<DbUpdateException>(() => Webhook(db).HandlePaymentAsync("tr_first"));
+            }
+
+            await using (var db = _newContext())
+                Assert.Equal(afterCommit ? 5m : 0m, (await db.Payments.SingleAsync()).AmountChargedBack);
+            Assert.Equal(afterCommit ? 1 : 0, (await RowsAsync()).Count(r => r.DedupKey.StartsWith("ChargebackReceived", StringComparison.Ordinal)));
+
+            await using (var db = _newContext())
+                Assert.Equal(3, await Outbox(db).ProcessAsync()); // the call's other events are due now
+            await _events.DidNotReceive().DispatchAsync(Arg.Any<ChargebackReceived<string>>(), Arg.Any<CancellationToken>());
+
+            _clock.Now += TimeSpan.FromHours(1); // past the 5-minute lease
+            await using (var db = _newContext())
+            {
+                await Webhook(db).HandlePaymentAsync("tr_first");
+                await Outbox(db).ProcessAsync();
+            }
+
+            // After the commit the outbox delivers the stored row; before it nothing was stored, so the
+            // repeat sees the chargeback as new and reports it itself. Either way exactly once.
+            await _events.Received(1).DispatchAsync(Arg.Any<ChargebackReceived<string>>(), Arg.Any<CancellationToken>());
+            await _events.Received(1).DispatchAsync(
+                Arg.Is<ChargebackReceived<string>>(e => e.Amount == 5m), Arg.Any<CancellationToken>());
+        }
     }
 
     /// <summary>Lets the first save through and fails every later one: the process "stops" after it.</summary>

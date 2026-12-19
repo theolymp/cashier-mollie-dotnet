@@ -374,9 +374,15 @@ Found by the security review of Managed dunning; none of it was introduced there
   threw was repeated by callers: a second subscription, on the trial path a second one at Mollie.
   Known-negative: main's engines, 3 of 3 red; a handler timeout red with the old
   `OperationCanceledException` filter. Review (Sonnet, no Critical/High): the timeout case fixed;
-  with the outbox off a handler's exception is now only logged (CHANGELOG). Open from it (Low,
-  shared with the webhook and charge paths): a save whose commit is ambiguous drops the event row
-  in `SaveAfterFailureAsync`.
+  with the outbox off a handler's exception is now only logged (CHANGELOG). The Low raised by that
+  review, "a save whose commit is ambiguous drops the event row in `SaveAfterFailureAsync`", was
+  **measured 2026-12-19 and is not a loss:** the call drops only the entry it still tracks as unsaved,
+  while the committed row keeps its lease and the outbox delivers it once the lease expires.
+  `OutboxTests.AFailureAfterTheCommitDeliversTheChargebackOnce_Postgres` throws after a real commit
+  and sees exactly one `ChargebackReceived`. Its twin, which throws before the commit, sees the
+  repeated webhook report it instead. Sabotage (leased rows never redelivered): only the
+  after-commit test goes red. A row recorded without a state save cannot be stored twice, because
+  `DedupKey` is unique.
   **`ChargeBuilder` — FIXED 2026-12-05 (unreleased):** a throw after the charge made `CreateAsync`
   throw for a charge that exists, and a retrying caller charged again. Now its events go through the
   outbox (a throwing handler is logged and retried, `CreateAsync` returns), and
