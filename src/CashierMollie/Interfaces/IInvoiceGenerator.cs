@@ -16,6 +16,7 @@ namespace CashierMollie.Interfaces;
 /// </para>
 /// </summary>
 /// <typeparam name="TKey">The type of the owner's primary key.</typeparam>
+[Obsolete("Never called: no code path in CashierMollie calls this invoice hook. Remove your registration and create invoices in your own OrderPaymentPaid<TKey> handler.")]
 public interface IInvoiceGenerator<TKey> where TKey : IEquatable<TKey>
 {
     /// <summary>Generates an invoice for the given order.</summary>

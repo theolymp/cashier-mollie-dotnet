@@ -32,7 +32,16 @@ public class CashierMollieOptions
     // for the uninformed caller, not the desired state -- wiring without that change IS the
     // regression. Not in the XML summary above on purpose: this is addressed to whoever edits the
     // property, not to the consumers who read the shipped documentation.
-    public string Locale { get; set; } = "de_DE";
+    [Obsolete("Never read: no request sent by CashierMollie carries a locale, so Mollie chooses the checkout language itself. Remove the CashierMollie:Locale setting.")]
+    public string Locale
+    {
+        get => _locale ?? "de_DE";
+        set => _locale = value;
+    }
+
+    private string? _locale;
+
+    internal bool IsLocaleSet => _locale is not null;
 
     /// <summary>Default currency in ISO 4217 format (e.g. "EUR", "USD", "GBP").</summary>
     public string Currency { get; set; } = "EUR";

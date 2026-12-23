@@ -443,7 +443,8 @@ engine's order header. Same lag as the options entry above, same cause: the pinn
 the XML summary and the README row were all corrected, and this file was not -- so the heading said
 "Seven" and the list named a live event. Both lines are pinned as of 2026-11-07.
 
-Open: remove the six above at the next major version. Breaking, hence deferred rather than done.
+Since 2026-12-23 all six are `[Obsolete]`; the message says they are never raised and what to do
+instead. Open: remove them at the next major version.
 
 ### The options detector counted writes as reads (fixed)
 
@@ -491,7 +492,8 @@ this entry cannot lag the code again the way it just did.
 The heading carries no count on purpose. This file's own first rule is that every number in it goes
 stale, and the previous heading said "Three" while the set was two.
 
-Open: remove `Locale` at the next major, or build it properly as a per-request parameter.
+Since 2026-12-23 `Locale` is `[Obsolete]` and setting it logs a startup warning. Open: remove it at
+the next major, or build it properly as a per-request parameter.
 
 ### The invoice hook is never invoked
 
@@ -520,7 +522,10 @@ the three ways out, the chosen one is the third:
 So `IInvoiceGenerator<TKey>`, `NullInvoiceGenerator` and their DI registration go at the next
 major. Until then they stay declared and marked as uninvoked, because **removing them is the
 breaking change and shipping them while silently believing otherwise is the bug** -- the same
-shape as `Prorate`. Grouped with the dispatchless events and `Locale` above; all of it waits
+shape as `Prorate`.
+
+Since 2026-12-23 both are `[Obsolete]`, and a consumer's own implementation makes the application
+fail at startup (`InvoiceGeneratorGuard`). Grouped with the dispatchless events and `Locale` above; all of it waits
 for one major, rather than spending a breaking release each.
 
 ### The order header: written by the Managed engine since 2026-11-07

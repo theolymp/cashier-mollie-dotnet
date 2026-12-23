@@ -140,4 +140,27 @@ public class CashierStartupDiagnosticsTests
 
         Assert.Empty(logger.Entries);
     }
+
+#pragma warning disable CS0618 // The obsolete option is what these tests are about.
+    [Fact]
+    public async Task StartAsync_LocaleSet_WarnsThatItIsNeverRead()
+    {
+        var (sut, logger) = Create(new CashierMollieOptions { Locale = "nl_NL", WebhookUrl = "https://example.com/w" });
+
+        await sut.StartAsync(CancellationToken.None);
+
+        var warning = Assert.Single(logger.Entries, e => e.Level == LogLevel.Warning);
+        Assert.Contains("CashierMollie:Locale", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StartAsync_LocaleNotSet_DoesNotWarn()
+    {
+        var (sut, logger) = Create(new CashierMollieOptions { WebhookUrl = "https://example.com/w" });
+
+        await sut.StartAsync(CancellationToken.None);
+
+        Assert.DoesNotContain(logger.Entries, e => e.Level == LogLevel.Warning);
+    }
+#pragma warning restore CS0618
 }

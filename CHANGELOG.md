@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Breaking
+
+- **The application now fails at startup when you register your own `IInvoiceGenerator<TKey>`.**
+  The library never called it, so such an implementation created no invoice. Remove the
+  registration and create invoices in your own `OrderPaymentPaid<TKey>` handler. The shipped
+  `NullInvoiceGenerator<TKey>` starts as before.
+
+### Deprecated
+
+Each of these is now `[Obsolete]`; a build with warnings as errors stops where you use one.
+
+- `BalanceTurnedStale`, `MandateUpdated`, `OrderInvoiceAvailable`,
+  `OrderPaymentFailedDueToInvalidMandate`, `RefundFailed`, `RefundProcessed`: never raised. The
+  obsolete message names what to do instead.
+- `CashierMollieOptions.Locale`: never read. Setting it now logs a warning at startup.
+- `IInvoiceGenerator<TKey>`, `NullInvoiceGenerator<TKey>`: never called.
+
 ### Fixed
 
 - **A throwing `SubscriptionCreated` handler no longer makes a create throw after the subscription

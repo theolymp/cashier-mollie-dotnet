@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // Covers members that are obsolete but still shipped.
 using CashierMollie.Models;
 using CashierMollie.Services;
 
