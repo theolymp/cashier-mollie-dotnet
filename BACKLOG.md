@@ -1135,6 +1135,14 @@ is active but stopped producing runs) and cannot make the unreachable case worse
 
 ---
 
+## Proofs (DotNetProve): not built in, measured 2026-12-23
+
+DotNetProve 0.1.15 cannot check the amount calculation, so no proof project exists. `Money.Gross` and
+`Money.Prorate` are skipped at `Math.Round(decimal, int, MidpointRounding)`, which every amount goes
+through; `Money.RemainingWholeDays` is skipped at `DateTimeOffset.AddDays`; the `ArgumentOutOfRangeException`
+guard helpers are not modelled either; the discount handlers parse strings. Production code is not
+rewritten to suit the tool. Look again when a newer version models decimal rounding. Tests remain.
+
 ## Test coverage
 
 Green means the internal logic holds and translates to SQL. It does not mean the product works.
