@@ -69,6 +69,11 @@ public sealed partial class CashierStartupDiagnostics : IHostedService
             }
         }
 
+        if (_options.IsLocaleSet)
+        {
+            LogLocaleNeverRead();
+        }
+
         return Task.CompletedTask;
     }
 
@@ -90,4 +95,9 @@ public sealed partial class CashierStartupDiagnostics : IHostedService
         Level = LogLevel.Warning,
         Message = "CashierMollie:WebhookUrl is set to '{WebhookUrl}', which is not an absolute http(s) URL. Mollie cannot call back, so payment status updates will never arrive. Use the full public URL, e.g. https://example.com/cashier/webhook.")]
     private partial void LogWebhookUrlNotAbsolute(string webhookUrl);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "CashierMollie:Locale is set but never read: no request sent by CashierMollie carries a locale. Remove the setting.")]
+    private partial void LogLocaleNeverRead();
 }

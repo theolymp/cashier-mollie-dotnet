@@ -85,7 +85,7 @@ CashierMollie provides a fluent, expressive API for managing [Mollie](https://ww
 - **Payment method update** -- initiate payment method changes via first payment flow
 - **Mandate management** -- check mandate validity and revoke mandates
 - **Chargeback detection** -- automatic tracking and events for chargebacks
-- **Invoice interface** -- `IInvoiceGenerator<TKey>` is declared and registered, but **nothing in this library calls it**; implementing it currently has no effect
+- **Invoices** -- not built. `IInvoiceGenerator<TKey>` is obsolete: **nothing calls it**, and the application fails at startup when you register your own. Create invoices in your `OrderPaymentPaid<TKey>` handler.
 - **Webhook handling** -- opt-in middleware for automatic processing of Mollie payment notifications
 - **Event system** -- 30 domain events via pluggable `ICashierEventDispatcher`
 - **EF Core integration** -- 8 entities across 8 tables with a single `ModelBuilder` extension
@@ -140,7 +140,6 @@ Add a `CashierMollie` section to your `appsettings.json`:
   "CashierMollie": {
     "ApiKey": "test_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
     "Currency": "EUR",
-    "Locale": "de_DE",
     "WebhookPath": "/cashier/webhook",
     "WebhookUrl": "https://yourdomain.com/cashier/webhook",
     "FirstPaymentRedirectUrl": "https://yourdomain.com/billing/return"
@@ -1306,7 +1305,7 @@ All settings are bound from the `CashierMollie` section in your configuration:
 |-----|------|---------|-------------|
 | `ApiKey` | `string` | `""` | ⚠️ **Not read by this library.** Your own `AddMollieApi()` call authenticates the Mollie client. Consumers may still bind this section and read the key themselves -- at least one uses it to decide whether to wire billing at all -- so do **not** remove it from your configuration on the strength of this row. |
 | `Currency` | `string` | `"EUR"` | Default currency for payments ([ISO 4217](https://en.wikipedia.org/wiki/ISO_4217)) |
-| `Locale` | `string` | `"de_DE"` | ⚠️ **Not read by this library.** No request it sends carries a locale, so a value here has no effect. Intended meaning: locale for Mollie checkout pages. |
+| `Locale` | `string` | `"de_DE"` | Obsolete. **Not read by this library.** No request it sends carries a locale; setting it logs a warning at startup. Remove the setting. |
 | `WebhookPath` | `string` | `"/cashier/webhook"` | **Local path the middleware matches.** Must correspond to the path component of `WebhookUrl`. |
 | `WebhookUrl` | `string` | `""` (falls back to `WebhookPath`) | **Absolute URL sent to Mollie** for payment callbacks, e.g. `"https://yourdomain.com/cashier/webhook"`. Mollie requires an absolute HTTPS URL -- leaving this empty sends the relative `WebhookPath` instead, which fails once real payments start. |
 | `FirstPaymentRedirectUrl` | `string` | `"/billing/success"` | URL to redirect after the first payment / mandate authorization |
@@ -1349,7 +1348,7 @@ CashierMollie covers the full subscription lifecycle, dual billing engines, coup
 - [x] **Payment method update** -- flow for customers to change their payment method
 - [x] **Mandate management** -- check validity and revoke mandates
 - [x] **Chargeback handling** -- tracking and events for chargebacks
-- [ ] **Invoice interface** -- `IInvoiceGenerator<TKey>` exists as a seam, but no code path invokes it, so an implementation never runs
+- [ ] **Invoices** -- create them in your `OrderPaymentPaid<TKey>` handler; the obsolete `IInvoiceGenerator<TKey>` hook is never called
 - [x] **Order model** -- orders and order items, with the caveat that an order *header* is only created by one-off charges; the Managed engine schedules order items with `OrderId` left null, and nothing sets `Number`, sets `ProcessedAt` or raises the order-processed event
 - [x] **Upgrade with credit** -- `UpgradeAsync` credits the unused days of replaced subscriptions and refunds a surplus (`MollieNative`, 0.6.0). The `Prorate` flag itself still throws
 - [ ] **Invoice generation** -- built-in HTML/PDF invoice renderer

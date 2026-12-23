@@ -75,7 +75,10 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<ICashierEventDispatcher, NullCashierEventDispatcher>();
         services.TryAddScoped<ICouponRepository, ConfigCouponRepository>();
         services.TryAddScoped<IPlanPriceResolver<TKey>, ConfigPlanPriceResolver<TKey>>();
+#pragma warning disable CS0618 // Still registered until the obsolete hook is removed.
         services.TryAddScoped<IInvoiceGenerator<TKey>, NullInvoiceGenerator<TKey>>();
+#pragma warning restore CS0618
+        services.AddHostedService<InvoiceGeneratorGuard<TKey>>();
 
         return services;
     }
