@@ -51,6 +51,21 @@ Use [Conventional Commits](https://www.conventionalcommits.org/):
 3. Update the README if your change affects the public API
 4. Describe what your PR does and why
 
+## Database Tests
+
+Some tests need a real PostgreSQL or SQL Server and are skipped without one. None of them
+talks to Mollie. To run them, start throwaway servers (the images CI uses are in
+`.github/workflows/ci.yml`) and set the connection strings:
+
+```bash
+DB_PW="<a throwaway password: upper, lower, digit, 8+ characters>"
+docker run -d --rm -e POSTGRES_PASSWORD="$DB_PW" -p 127.0.0.1:5432:5432 postgres:17-alpine
+docker run -d --rm -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$DB_PW" -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/server:2022-latest
+export CASHIERMOLLIE_TEST_POSTGRES="Host=127.0.0.1;Port=5432;Username=postgres;Password=$DB_PW;Database=postgres"
+export CASHIERMOLLIE_TEST_SQLSERVER="Server=127.0.0.1,1433;Database=master;User Id=sa;Password=$DB_PW;TrustServerCertificate=True"
+dotnet test
+```
+
 ## Reporting Issues
 
 - Use GitHub Issues

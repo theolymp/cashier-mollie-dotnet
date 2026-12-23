@@ -211,7 +211,15 @@ jobs:
         env:
           CASHIERMOLLIE_TEST_POSTGRES: "Host=127.0.0.1;Port=5432;Username=postgres;Password=ci;Database=postgres"
           CASHIERMOLLIE_TEST_SQLSERVER: "Server=127.0.0.1,1433;Database=master;User Id=sa;Password=Cashier_ci_pw1;TrustServerCertificate=True"
-        run: dotnet test --no-build --configuration Release --verbosity normal
+        # Both databases are up, so nothing may skip. The two slices above only cover the
+        # translation tests; every other database test would skip silently without this.
+        run: |
+          set -o pipefail
+          dotnet test --no-build --configuration Release --verbosity normal 2>&1 | tee "$RUNNER_TEMP/test.log"
+          if grep -qE "Skipped: *[1-9]" "$RUNNER_TEMP/test.log"; then
+              echo "::error::Tests were skipped although both databases are configured."
+              exit 1
+          fi
 
   # PRECONDITION, and it is the whole risk of this job: nuget.org must carry a trusted-publishing
   # policy for this repository before a tag is cut. Owner theolymp, repository
