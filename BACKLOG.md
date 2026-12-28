@@ -127,8 +127,8 @@ are false at that one call site. Mollie therefore keeps charging the previous am
 engine the swap takes effect on the next cycle, and the next order item copies the previous item's
 unit price.
 
-Open: whether these methods should throw like `WithProration()` does. That is a breaking change on
-a published API, so it is a decision rather than a fix.
+**2026-12-28 (unreleased):** `SwapOptions.UnitPrice` gives the `Managed` swap its price. A swap
+without it still keeps the old amount; throwing there would break the published API.
 
 ### Quantity management is not seat-based billing (the one exception closed 2026-11-09)
 

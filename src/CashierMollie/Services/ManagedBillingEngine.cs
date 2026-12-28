@@ -1,3 +1,4 @@
+using CashierMollie.Exceptions;
 using System.Globalization;
 using CashierMollie.Data;
 using CashierMollie.Events;
@@ -253,6 +254,20 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
 
         // ManagedEngine: set NextPlan for next-cycle swap by default.
         // The plan swap takes effect when the next OrderItem is processed.
+        if (options?.UnitPrice is { } unitPrice)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(unitPrice, nameof(options));
+            var pending = await _db.OrderItems
+                .Where(i => i.SubscriptionId == subscription.Id && i.ProcessedAt == null)
+                .ToListAsync(ct);
+            if (pending.Count == 0)
+                throw new CashierException($"Subscription {subscription.Id} has no pending order item to price.");
+            if (pending.Exists(i => IsChargingMark(i.MolliePaymentStatus)))
+                throw new CashierException($"Subscription {subscription.Id} is being charged; swap again later.");
+            foreach (var item in pending)
+                item.UnitPrice = unitPrice;
+        }
+
         subscription.NextPlan = newPlan;
 
         await _db.SaveChangesAsync(ct);

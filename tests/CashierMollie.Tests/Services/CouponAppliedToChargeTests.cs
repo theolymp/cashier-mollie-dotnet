@@ -1,3 +1,4 @@
+using CashierMollie.Exceptions;
 using Microsoft.EntityFrameworkCore;
 using CashierMollie.Data;
 using CashierMollie.Events;
@@ -109,6 +110,32 @@ public class CouponAppliedToChargeTests : IDisposable
         await _managed.ProcessDueItemsAsync();
 
         await AssertChargedAsync(26.10m);   // 29.00 - 10%
+    }
+
+    [Fact]
+    public async Task SwapWithAUnitPrice_ChargesTheLastOneFromTheNextCycle()
+    {
+        var sub = await SeedBillableSubscriptionAsync();
+
+        await _managed.SwapPlanAsync(sub, "team", new SwapOptions { UnitPrice = 49m });
+        await _managed.SwapPlanAsync(sub, "basic", new SwapOptions { UnitPrice = 9.99m });
+        await _managed.ProcessDueItemsAsync();
+
+        await AssertChargedAsync(9.99m);
+        Assert.Equal("basic", sub.Plan);
+    }
+
+    [Fact]
+    public async Task SwapWithAUnitPrice_WithoutAPendingItem_IsRefused()
+    {
+        var sub = await SeedBillableSubscriptionAsync();
+        _db.OrderItems.RemoveRange(_db.OrderItems);
+        await _db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<CashierException>(() =>
+            _managed.SwapPlanAsync(sub, "team", new SwapOptions { UnitPrice = 49m }));
+
+        Assert.Null(sub.NextPlan);
     }
 
     [Fact]

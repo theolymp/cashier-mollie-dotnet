@@ -368,8 +368,8 @@ After resuming, the subscription is active again and `OnGracePeriodAsync()` retu
 > [upgrade](#upgrading-with-credit). A subscription created before 0.6.0 has no price and a swap
 > still changes only its label.
 >
-> **`Managed`** advances the label at the next cycle and copies the previous item's `UnitPrice`:
-> set the new price on the pending order item yourself. `SwapOptions.Prorate` throws on both.
+> **`Managed`** advances the plan at the next cycle. Give the new price with
+> `new SwapOptions { UnitPrice = 9.99m }`, or the next cycle is charged at the old one. `SwapOptions.Prorate` throws on both.
 
 ```csharp
 // Swap to a different plan

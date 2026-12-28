@@ -13,4 +13,12 @@ public record SwapOptions
     /// Intended meaning: prorate the unused remainder of the current plan on a swap.
     /// </summary>
     public bool Prorate { get; init; }
+
+    /// <summary>
+    /// <c>Managed</c> only: the price per unit of the new plan, charged from the next cycle on. It
+    /// replaces the price of the pending order item. Without it the next cycle is charged at the
+    /// price of the old plan. <c>MollieNative</c> takes prices from
+    /// <see cref="Interfaces.IPlanPriceResolver{TKey}"/> and throws when this is set.
+    /// </summary>
+    public decimal? UnitPrice { get; init; }
 }
