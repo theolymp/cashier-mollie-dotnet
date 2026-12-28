@@ -195,3 +195,20 @@ public record ChargeRecordingFailed<TKey>(long OrderItemId, long SubscriptionId,
 public record ChargeLookupFailed<TKey>(long OrderItemId, long SubscriptionId, string MollieCustomerId,
     int Attempts, string Error, TKey OwnerId)
     where TKey : IEquatable<TKey>;
+
+/// <summary>
+/// The outcome of a one-off charge is unknown and could not be settled with Mollie, or Mollie
+/// reports a payment that does not fit the stored charge. Check it in the Mollie dashboard by
+/// <paramref name="Reference"/> (the payment's metadata <c>cashier_charge</c>).
+/// </summary>
+/// <param name="ChargeId">The <c>cashier_charges</c> row.</param>
+/// <param name="IdempotencyKey">Your key.</param>
+/// <param name="MollieCustomerId">The customer charged.</param>
+/// <param name="Reference">The payment's <c>cashier_charge</c> metadata value.</param>
+/// <param name="Amount">The amount.</param>
+/// <param name="Currency">The currency.</param>
+/// <param name="Reason">What went wrong.</param>
+/// <param name="OwnerId">The billable owner.</param>
+public record ChargeUnresolved<TKey>(long ChargeId, string IdempotencyKey, string MollieCustomerId,
+    string Reference, decimal Amount, string Currency, string Reason, TKey OwnerId)
+    where TKey : IEquatable<TKey>;

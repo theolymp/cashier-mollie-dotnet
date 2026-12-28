@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- **One-off charges are durably idempotent.** `NewCharge(owner, amount, idempotencyKey)` requires a
+  key; `WithIdempotencyKey` is removed. The key is stored in the new table `cashier_charges` before
+  Mollie is called (**migration required**, no existing row changes). A repeat returns the same
+  charge however late, other content throws `ChargeConflictException`, an unknown outcome throws
+  `ChargeUnresolvedException` and is looked up at Mollie before anything is sent again. New event
+  `ChargeUnresolved<TKey>`. `cashier_charge` is a reserved metadata key. Not inside a database
+  transaction. Before, a repeat after Mollie's hour, or without a key, charged again. Amounts with
+  more than two decimal places are refused, and `RequiresAction` is true only with a `CheckoutUrl`.
+- A `408` from Mollie no longer counts as a refusal, for one-off and `Managed` charges: the outcome
+  is unknown.
+
 ### Removed (breaking)
 
 Everything here was offered and had no effect.

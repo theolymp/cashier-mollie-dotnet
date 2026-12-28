@@ -20,6 +20,7 @@ public class CashierDbContext<TKey> : DbContext where TKey : IEquatable<TKey>
     public DbSet<Credit<TKey>> Credits => Set<Credit<TKey>>();
     public DbSet<Refund<TKey>> Refunds => Set<Refund<TKey>>();
     public DbSet<RedeemedCoupon<TKey>> RedeemedCoupons => Set<RedeemedCoupon<TKey>>();
+    public DbSet<Charge<TKey>> Charges => Set<Charge<TKey>>();
     public DbSet<OutboxEvent> OutboxEvents => Set<OutboxEvent>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -214,6 +215,15 @@ public static class CashierModelBuilderExtensions
         });
 
         // Added in 0.6.0-beta.10: needs a migration. Not generic, so one table serves every TKey.
+        modelBuilder.Entity<Charge<TKey>>(entity =>
+        {
+            entity.ToTable("cashier_charges");
+            entity.HasIndex(e => new { e.OwnerId, e.KeyHash }).IsUnique();
+            entity.HasIndex(e => e.Reference).IsUnique();
+            entity.Property(e => e.Amount).HasPrecision(MoneyPrecision, MoneyScale);
+            entity.Property(e => e.RowVersion).IsConcurrencyToken();
+        });
+
         modelBuilder.Entity<OutboxEvent>(entity =>
         {
             entity.ToTable("cashier_outbox_events");

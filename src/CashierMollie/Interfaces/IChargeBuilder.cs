@@ -22,29 +22,15 @@ public interface IChargeBuilder<TKey> where TKey : IEquatable<TKey>
     IChargeBuilder<TKey> WithMetadata(Dictionary<string, string> metadata);
 
     /// <summary>
-    /// Makes a repeated <see cref="CreateAsync"/> safe. The key is sent to Mollie as the
-    /// Idempotency-Key, bound to the payer, amount and currency: a repeat with the same key within
-    /// Mollie's hour gets the first payment back, and <see cref="CreateAsync"/> returns the charge
-    /// already recorded for it instead of a second one. Use one key per intended charge, e.g. your
-    /// own order id. After that hour Mollie treats the key as new. For an owner without a Mollie
-    /// customer the key also depends on the customer created on the first call: save the owner's
-    /// customer id before you repeat.
-    /// </summary>
-    /// <remarks>
-    /// A default member, so an own implementation of this interface keeps compiling. Its default
-    /// throws: a builder that ignored the key would let a retry charge twice without saying so.
-    /// </remarks>
-    /// <param name="key">Your identifier for this charge; not empty.</param>
-    /// <exception cref="NotSupportedException">The implementation does not support idempotency keys.</exception>
-    IChargeBuilder<TKey> WithIdempotencyKey(string key) =>
-        throw new NotSupportedException(
-            $"{GetType().Name} does not support idempotency keys; a repeated charge would be charged again.");
-
-    /// <summary>
     /// Creates the charge. If the owner has a valid mandate, a direct (recurring) payment is created.
     /// If no mandate exists, a first payment with checkout redirect is created instead.
     /// </summary>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A <see cref="ChargeResult{TKey}"/> containing the payment, order, and optional checkout URL.</returns>
+    /// <exception cref="Exceptions.ChargeUnresolvedException">
+    /// Unknown whether the customer was charged: repeat later with the same key.
+    /// </exception>
+    /// <exception cref="Exceptions.ChargeConflictException">The key was used for other content.</exception>
+    /// <exception cref="InvalidOperationException">Called inside a database transaction.</exception>
     Task<ChargeResult<TKey>> CreateAsync(CancellationToken ct = default);
 }

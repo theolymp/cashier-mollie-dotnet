@@ -103,7 +103,7 @@ public class SqlServerTranslationTests
         // 19 mapped decimal properties across the six models that have them (13 until 0.6.0).
         // Three further decimal members (OrderItem.Total, TaxAmount, TotalWithTax) are computed
         // and not mapped, so a count of 22 here would mean EF had started persisting them.
-        Assert.Equal(19, columns.Count);
+        Assert.Equal(20, columns.Count);
         foreach (var (table, column, dataType, precision, scale) in columns)
         {
             Assert.Equal("decimal", dataType);

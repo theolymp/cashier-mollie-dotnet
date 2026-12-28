@@ -209,7 +209,13 @@ public interface ICashierService<TKey> where TKey : IEquatable<TKey>
     /// </summary>
     /// <param name="owner">The billable entity (user) being charged.</param>
     /// <param name="amount">The charge amount (must be positive).</param>
-    IChargeBuilder<TKey> NewCharge(IBillable<TKey> owner, decimal amount);
+    /// <param name="idempotencyKey">
+    /// Your identifier for this intended charge (e.g. your order id), up to 255 characters, unique per
+    /// owner. It is stored before Mollie is called. A repeat with the same key and content returns the
+    /// same charge, however much later; the same key with other content throws
+    /// <see cref="Exceptions.ChargeConflictException"/>.
+    /// </param>
+    IChargeBuilder<TKey> NewCharge(IBillable<TKey> owner, decimal amount, string idempotencyKey);
 
     /// <summary>
     /// Initiates a payment method update. Returns a checkout URL for the user to update their payment method.

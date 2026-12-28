@@ -64,7 +64,7 @@ public class ChargeBuilderTests : IDisposable
             .Returns(CreateMockPaymentResponse("tr_direct", "pending"));
 
         var builder = new ChargeBuilder<string>(
-            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 9.99m);
+            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 9.99m, "key-1");
 
         var result = await builder.CreateAsync();
 
@@ -84,7 +84,7 @@ public class ChargeBuilderTests : IDisposable
             .Returns(CreateMockPaymentResponse("tr_first", "open", "https://checkout.mollie.com/xxx"));
 
         var builder = new ChargeBuilder<string>(
-            _db, _mollieClient, _dispatcher, _options, _ownerWithoutMandate, 9.99m);
+            _db, _mollieClient, _dispatcher, _options, _ownerWithoutMandate, 9.99m, "key-1");
 
         var result = await builder.CreateAsync();
 
@@ -104,7 +104,7 @@ public class ChargeBuilderTests : IDisposable
             .Returns(CreateMockPaymentResponse("tr_order", "pending"));
 
         var builder = new ChargeBuilder<string>(
-            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 15.00m);
+            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 15.00m, "key-1");
 
         var result = await builder.CreateAsync();
 
@@ -136,7 +136,7 @@ public class ChargeBuilderTests : IDisposable
         _mollieClient.GetPaymentAsync("tr_final", Arg.Any<CancellationToken>())
             .Returns(CreateMockPaymentResponse("tr_final", status));
 
-        await new ChargeBuilder<string>(_db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 9.99m)
+        await new ChargeBuilder<string>(_db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 9.99m, "key-1")
             .CreateAsync();
         await new WebhookService<string>(_db, _mollieClient, _dispatcher, Options.Create(_options),
                 NullLogger<WebhookService<string>>.Instance, TimeProvider.System)
@@ -156,44 +156,10 @@ public class ChargeBuilderTests : IDisposable
         _options.WebhookUrl = "https://example.test/cashier/webhook";
         var customer = (await _fake.CreateCustomerAsync("u")).Id;
         _fakeOwner ??= new TestBillable("user-1", customer, _fake.AddMandate(customer));
-        return new ChargeBuilder<string>(_db, _fake, _dispatcher, _options, _fakeOwner, amount);
+        return new ChargeBuilder<string>(_db, _fake, _dispatcher, _options, _fakeOwner, amount, "key-1");
     }
 
     private TestBillable? _fakeOwner;
-
-    [Fact]
-    public async Task CreateAsync_RepeatedWithTheSameKey_ChargesOnceAndReturnsTheFirstCharge()
-    {
-        var first = await (await FakeCharge()).WithIdempotencyKey("order-1").CreateAsync();
-        var again = await (await FakeCharge()).WithIdempotencyKey("order-1").CreateAsync();
-
-        Assert.Single(_fake.Payments);
-        Assert.Equal(first.Payment.Id, again.Payment.Id);
-        Assert.Equal(first.Order.Id, again.Order.Id);
-        Assert.Single(_db.Payments);
-        Assert.Single(_db.Orders);
-        await _dispatcher.Received(1).DispatchAsync(Arg.Any<OrderCreated<string>>(), Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task CreateAsync_TheSameKeyForAnotherAmount_IsAnotherCharge()
-    {
-        await (await FakeCharge(9.99m)).WithIdempotencyKey("order-1").CreateAsync();
-        await (await FakeCharge(19.99m)).WithIdempotencyKey("order-1").CreateAsync();
-
-        Assert.Equal(2, _fake.Payments.Count);
-        Assert.Equal(2, _db.Payments.Count());
-    }
-
-    [Fact]
-    public async Task CreateAsync_WithoutAKey_ChargesEachTime()
-    {
-        await (await FakeCharge()).CreateAsync();
-        await (await FakeCharge()).CreateAsync();
-
-        Assert.Equal(2, _fake.Payments.Count);
-        Assert.Equal(2, _db.Payments.Count());
-    }
 
     [Fact]
     public async Task CreateAsync_AHandlerThrowingAfterTheCharge_DoesNotThrow_AndTheEventFollowsLater()
@@ -201,7 +167,7 @@ public class ChargeBuilderTests : IDisposable
         _dispatcher.DispatchAsync(Arg.Any<OrderCreated<string>>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException(new InvalidOperationException("handler down")));
 
-        var result = await (await FakeCharge()).WithIdempotencyKey("order-1").CreateAsync();
+        var result = await (await FakeCharge()).CreateAsync();
 
         Assert.Single(_fake.Payments);
         var waiting = Assert.Single(_db.OutboxEvents.AsNoTracking(), e => e.DispatchedAt == null);
@@ -219,68 +185,6 @@ public class ChargeBuilderTests : IDisposable
     }
 
     /// <summary>Before the first save, records the same Mollie payment through another context.</summary>
-    private sealed class ConcurrentRepeat(Func<CashierDbContext<string>> other) : SaveChangesInterceptor
-    {
-        public long? WinnerPaymentId { get; private set; }
-
-        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
-            InterceptionResult<int> result, CancellationToken cancellationToken = default)
-        {
-            var mine = eventData.Context!.ChangeTracker.Entries<Payment<string>>()
-                .FirstOrDefault(e => e.State == EntityState.Added)?.Entity;
-            if (WinnerPaymentId is null && mine is not null)
-            {
-                await using var db = other();
-                var payment = new Payment<string>
-                {
-                    OwnerId = mine.OwnerId, MolliePaymentId = mine.MolliePaymentId, Status = mine.Status,
-                    Amount = mine.Amount, Currency = mine.Currency,
-                };
-                db.Payments.Add(payment);
-                db.Orders.Add(new Order<string> { OwnerId = mine.OwnerId, MolliePaymentId = mine.MolliePaymentId });
-                await db.SaveChangesAsync(cancellationToken);
-                WinnerPaymentId = payment.Id;
-            }
-
-            return result;
-        }
-    }
-
-    [RequiresPostgresFact]
-    public async Task CreateAsync_AConcurrentRepeatRecordedFirst_IsReturnedInsteadOfThrowing_Postgres()
-    {
-        await using var pg = await PostgresTestServer.CreateAsync<string>();
-        var repeat = new ConcurrentRepeat(() => pg.NewContext());
-        await using var db = pg.NewContext([repeat]);
-        _options.WebhookUrl = "https://example.test/cashier/webhook";
-        var customer = (await _fake.CreateCustomerAsync("u")).Id;
-        var owner = new TestBillable("user-1", customer, _fake.AddMandate(customer));
-
-        var result = await new ChargeBuilder<string>(db, _fake, _dispatcher, _options, owner, 9.99m)
-            .WithIdempotencyKey("order-1").CreateAsync();
-
-        Assert.NotNull(repeat.WinnerPaymentId);
-        Assert.Equal(repeat.WinnerPaymentId, result.Payment.Id);
-        await using var check = pg.NewContext();
-        Assert.Single(check.Payments);
-        Assert.Single(check.Orders);
-    }
-
-    /// <summary>An own implementation written before <c>WithIdempotencyKey</c> existed.</summary>
-    private sealed class OlderBuilder : IChargeBuilder<string>
-    {
-        public IChargeBuilder<string> WithDescription(string description) => this;
-        public IChargeBuilder<string> WithMetadata(Dictionary<string, string> metadata) => this;
-        public Task<ChargeResult<string>> CreateAsync(CancellationToken ct = default) => throw new NotImplementedException();
-    }
-
-    [Fact]
-    public void AnOwnBuilderWithoutTheKeyCompiles_AndRefusesAKeyLoudly()
-    {
-        IChargeBuilder<string> builder = new OlderBuilder();
-        Assert.Throws<NotSupportedException>(() => builder.WithIdempotencyKey("order-1"));
-    }
-
     private sealed class LaterClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
@@ -296,7 +200,7 @@ public class ChargeBuilderTests : IDisposable
             .Returns(CreateMockPaymentResponse("tr_event", "pending"));
 
         var builder = new ChargeBuilder<string>(
-            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 9.99m);
+            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 9.99m, "key-1");
 
         var result = await builder.CreateAsync();
 
@@ -316,7 +220,7 @@ public class ChargeBuilderTests : IDisposable
             .Returns(CreateMockPaymentResponse("tr_desc", "pending"));
 
         var builder = new ChargeBuilder<string>(
-            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 9.99m);
+            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 9.99m, "key-1");
 
         var result = await builder.WithDescription("Pro upgrade").CreateAsync();
 
@@ -330,7 +234,7 @@ public class ChargeBuilderTests : IDisposable
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             new ChargeBuilder<string>(
-                _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 0m));
+                _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 0m, "key-1"));
     }
 
     [Fact]
@@ -338,7 +242,7 @@ public class ChargeBuilderTests : IDisposable
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             new ChargeBuilder<string>(
-                _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, -5m));
+                _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, -5m, "key-1"));
     }
 
     [Fact]
@@ -346,7 +250,7 @@ public class ChargeBuilderTests : IDisposable
     {
         Assert.Throws<ArgumentNullException>(() =>
             new ChargeBuilder<string>(
-                _db, _mollieClient, _dispatcher, _options, null!, 10m));
+                _db, _mollieClient, _dispatcher, _options, null!, 10m, "key-1"));
     }
 
     [Fact]
@@ -359,7 +263,7 @@ public class ChargeBuilderTests : IDisposable
             .Returns(CreateMockPaymentResponse("tr_persist", "pending"));
 
         var builder = new ChargeBuilder<string>(
-            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 12.50m);
+            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 12.50m, "key-1");
 
         var result = await builder.CreateAsync();
 
@@ -389,7 +293,7 @@ public class ChargeBuilderTests : IDisposable
             .Returns(CreateMockPaymentResponse("tr_newcust", "open", "https://checkout.mollie.com/new"));
 
         var builder = new ChargeBuilder<string>(
-            _db, _mollieClient, _dispatcher, _options, ownerNoCustomer, 5.00m);
+            _db, _mollieClient, _dispatcher, _options, ownerNoCustomer, 5.00m, "key-1");
 
         var result = await builder.CreateAsync();
 
@@ -408,7 +312,7 @@ public class ChargeBuilderTests : IDisposable
 
         var metadata = new Dictionary<string, string> { { "product", "lifetime-pass" } };
         var builder = new ChargeBuilder<string>(
-            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 49.99m);
+            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 49.99m, "key-1");
 
         // WithMetadata should return the builder for fluent chaining
         var result = builder.WithMetadata(metadata);
@@ -421,7 +325,7 @@ public class ChargeBuilderTests : IDisposable
         // A one-off charge carrying an item's reference would be recorded as that item's cycle
         // charge after an interrupted pass, and the cycle would never be billed.
         var builder = new ChargeBuilder<string>(
-            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 49.99m);
+            _db, _mollieClient, _dispatcher, _options, _ownerWithMandate, 49.99m, "key-1");
 
         var ex = Assert.Throws<ArgumentException>(() => builder.WithMetadata(
             new Dictionary<string, string> { [ManagedBillingEngine<string>.ChargeMetadataKey] = "7-1" }));

@@ -141,6 +141,12 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             isCyclePayment = true;
         }
 
+        else if (localPayment == null || localPayment.SubscriptionId == null)
+        {
+            // A one-off charge whose record was never saved: the process stopped after the call.
+            localPayment = await RecordChargePaymentAsync(molliePayment, ct) ?? localPayment;
+        }
+
         if (localPayment == null)
             return; // Unknown payment, ignore
 
@@ -431,6 +437,51 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         await _db.SaveChangesAsync(ct);
         return payment;
     }
+
+    private async Task<Payment<TKey>?> RecordChargePaymentAsync(PaymentResponse molliePayment, CancellationToken ct)
+    {
+        if (!MetadataJson.TryDeserialise(molliePayment.Metadata, out var metadata)
+            || metadata is null || !metadata.TryGetValue(ChargeRecords.MetadataKey, out var reference))
+        {
+            return null;
+        }
+
+        var charge = await _db.Charges.FirstOrDefaultAsync(c => c.Reference == reference, ct);
+        if (charge is null)
+        {
+            LogChargeMissing(molliePayment.Id);
+            return null;
+        }
+
+        if (charge.MolliePaymentId == molliePayment.Id)
+            return null; // recorded, with its events
+
+        decimal amount = decimal.Parse(molliePayment.Amount.Value, CultureInfo.InvariantCulture);
+        if (charge.MollieCustomerId != molliePayment.CustomerId || charge.Amount != amount
+            || charge.Currency != molliePayment.Amount.Currency)
+        {
+            LogChargeMismatch(molliePayment.Id, charge.Id);
+            await Outbox.RecordAsync(
+                ChargeRecords.Unresolved(charge, $"Payment {molliePayment.Id} does not fit the stored charge."),
+                $"ChargeMismatch:{molliePayment.Id}", ct);
+            await _db.SaveChangesAsync(ct);
+            return null;
+        }
+
+        // Left open so that the status comparison sees the real status as new. One attempt: on a
+        // concurrent write Mollie delivers again.
+        var (payment, _, _) = await ChargeRecords.RecordAsync(_db, charge, molliePayment.Id, "open",
+            () => Outbox, attempts: 1);
+        return payment;
+    }
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Payment {MolliePaymentId} names a one-off charge that is not stored; not recorded")]
+    private partial void LogChargeMissing(string molliePaymentId);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Payment {MolliePaymentId} does not fit the stored charge {ChargeId}; not recorded")]
+    private partial void LogChargeMismatch(string molliePaymentId, long chargeId);
 
     /// <summary>
     /// Registers a priced MollieNative subscription at Mollie once the payment that activated it

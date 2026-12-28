@@ -391,8 +391,14 @@ Found by the security review of Managed dunning; none of it was introduced there
   is created after the Mollie call, so a repeat leaves no extra order. Pinned in `ChargeBuilderTests`
   against `FakeMollieClient` (four sabotages red); a concurrent repeat that loses the unique
   `MolliePaymentId` gets the winner's charge back (PostgreSQL test, sabotage red). Review (Sonnet):
-  High and both Mediums fixed; with the outbox off a handler's exception is now only logged. Still open: a repeat after more than an hour,
-  or without a key, charges again; a durable local key would need a column.
+  High and both Mediums fixed; with the outbox off a handler's exception is now only logged. Closed 2026-12-28 (unreleased): the key is
+  required and stored in `cashier_charges` before Mollie is called, unique per owner; a late repeat
+  looks the payment up at Mollie (`cashier_charge`) before anything is sent. Residual: a process
+  that hangs between saving and sending for more than five minutes, beyond Mollie's hour, while a
+  repeat runs, can still charge twice; both payments are recorded and `ChargeUnresolved` is raised. Also open (older): a
+  charge Mollie reports `paid` at once gets no `PaidAt` (`ChargeRecords.RecordAsync`), because the
+  webhook then sees no status change. An own
+  `IMollieClientService` cannot send the Idempotency-Key (`MollieIdempotency` is internal).
 - **Mandate per owner, not per subscription — checked 2026-11-26, intended, no change:** a Mollie
   mandate belongs to the customer, and the library keeps one customer per owner
   (`MollieCustomerId` is copied from the owner onto every subscription). Charging the owner's
