@@ -150,6 +150,9 @@ internal static partial class TestModeRun
                 ["CashierMollie:CycleDays"] = days.ToString(CultureInfo.InvariantCulture),
             }
             : [];
+        // What shows up at Mollie says that it is a test run.
+        foreach (var plan in config.GetSection("CashierMollie:Plans").GetChildren())
+            overrides[$"{plan.Path}:Description"] = $"Testlauf {plan["Description"]}";
         if (engine is { } type)
             overrides["CashierMollie:BillingEngine"] = type.ToString();
         var effective = new ConfigurationBuilder()
@@ -183,7 +186,7 @@ internal static partial class TestModeRun
         // no customer for sync to trip over.
         var customer = new Customer
         {
-            Email = $"{scenario}-{stamp}@example.com", Name = $"Testmode {scenario} {stamp}",
+            Email = $"{scenario}-{stamp}@example.com", Name = $"Testlauf {scenario} {stamp}",
         };
         db.Customers.Add(customer);
         await db.SaveChangesAsync();

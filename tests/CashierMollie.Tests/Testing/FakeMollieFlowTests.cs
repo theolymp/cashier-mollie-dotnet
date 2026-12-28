@@ -211,6 +211,31 @@ public sealed class FakeMollieFlowTests : IDisposable
     }
 
     [Fact]
+    // The whole webhook way: Mollie posts only the id (no signature), the library fetches the
+    // payment itself and acts on what Mollie answers.
+    public async Task APostedIdIsFetchedFromMollie_AndActivatesTheSubscription()
+    {
+        await With(sp => sp.GetRequiredService<ICashierService<string>>()
+            .NewSubscription(_owner, "main", "pro").CreateAsync());
+        var checkout = _mollie.Payments.Single();
+        _mollie.SetPaymentStatus(checkout.Id, "paid");
+
+        using var scope = _services.CreateScope();
+        var options = scope.ServiceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<CashierMollieOptions>>();
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext { RequestServices = scope.ServiceProvider };
+        context.Request.Method = "POST";
+        context.Request.Path = options.Value.WebhookPath;
+        context.Request.ContentType = "application/x-www-form-urlencoded";
+        context.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("id=" + checkout.Id));
+        var middleware = new CashierMollie.Middleware.CashierWebhookMiddleware(_ => Task.CompletedTask, options);
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(200, context.Response.StatusCode);
+        Assert.True((await Sub("main")).IsActive());
+    }
+
+    [Fact]
     // From an existing mandate the subscription is active at once; if its first debit fails it is
     // past_due like any default, and the event says nothing was ever paid.
     public async Task AFailedFirstDebit_IsPastDue_AndMarkedNeverPaid()

@@ -20,8 +20,8 @@ internal static partial class TestModeRun
 
         if (scenario == "once")
         {
-            var first = await cashier.NewCharge(customer, OnceAmount, OnceKey(customer)).CreateAsync();
-            var again = await cashier.NewCharge(customer, OnceAmount, OnceKey(customer)).CreateAsync();
+            var first = await cashier.NewCharge(customer, OnceAmount, OnceKey(customer)).WithDescription("Testlauf Einmalzahlung").CreateAsync();
+            var again = await cashier.NewCharge(customer, OnceAmount, OnceKey(customer)).WithDescription("Testlauf Einmalzahlung").CreateAsync();
             await CheckAsync(db, scenario, "sent twice: same payment", first.Payment.MolliePaymentId, again.Payment.MolliePaymentId);
             await CheckAsync(db, scenario, "payments at Mollie", 1, (await PaymentsAtMollieAsync(sp, customer)).Count);
             return;
@@ -87,7 +87,7 @@ internal static partial class TestModeRun
 
         if (s == "once")
         {
-            var again = await cashier.NewCharge(c, OnceAmount, OnceKey(c)).CreateAsync();
+            var again = await cashier.NewCharge(c, OnceAmount, OnceKey(c)).WithDescription("Testlauf Einmalzahlung").CreateAsync();
             await CheckAsync(db, s, "sent again after paid: same payment", payment.MolliePaymentId, again.Payment.MolliePaymentId);
             await CheckAsync(db, s, "still one payment at Mollie", 1, (await PaymentsAtMollieAsync(sp, c)).Count);
         }
