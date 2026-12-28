@@ -30,7 +30,6 @@ public class ChargeBuilderTests : IDisposable
         _dispatcher = Substitute.For<ICashierEventDispatcher>();
         _options = new CashierMollieOptions
         {
-            ApiKey = "test_xxx",
             Currency = "EUR",
             WebhookUrl = "/cashier/webhook",
             FirstPaymentRedirectUrl = "/billing/success",

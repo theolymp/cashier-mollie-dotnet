@@ -6,22 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
-### Breaking
+### Removed (breaking)
 
-- **The application now fails at startup when you register your own `IInvoiceGenerator<TKey>`.**
-  The library never called it, so such an implementation created no invoice. Remove the
-  registration and create invoices in your own `OrderPaymentPaid<TKey>` handler. The shipped
-  `NullInvoiceGenerator<TKey>` starts as before.
+Everything here was offered and had no effect.
 
-### Deprecated
-
-Each of these is now `[Obsolete]`; a build with warnings as errors stops where you use one.
-
-- `BalanceTurnedStale`, `MandateUpdated`, `OrderInvoiceAvailable`,
-  `OrderPaymentFailedDueToInvalidMandate`, `RefundFailed`, `RefundProcessed`: never raised. The
-  obsolete message names what to do instead.
-- `CashierMollieOptions.Locale`: never read. Setting it now logs a warning at startup.
-- `IInvoiceGenerator<TKey>`, `NullInvoiceGenerator<TKey>`: never called.
+- The events `BalanceTurnedStale`, `MandateUpdated`, `OrderInvoiceAvailable`,
+  `OrderPaymentFailedDueToInvalidMandate`, `RefundFailed` and `RefundProcessed`: never raised.
+  Delete the handlers. A failed charge raises `OrderPaymentFailed`, a refund `RefundInitiated`.
+- `IInvoiceGenerator<TKey>` and `NullInvoiceGenerator<TKey>`: never called. Create invoices in
+  your `OrderPaymentPaid<TKey>` handler.
+- `CashierMollieOptions.Locale` and `CashierMollieOptions.ApiKey`: never read. A leftover
+  `CashierMollie:Locale` is ignored. If your own code passes `CashierMollie:ApiKey` to
+  `AddMollieApi()`, keep the setting and read it from `IConfiguration`.
 
 ### Fixed
 

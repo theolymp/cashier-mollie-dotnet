@@ -26,7 +26,6 @@ public class RefundIntegrationTests : IDisposable
         _eventDispatcher = Substitute.For<ICashierEventDispatcher>();
         var options = Options.Create(new CashierMollieOptions
         {
-            ApiKey = "test_xxx",
             Currency = "EUR",
         });
         _refundService = new RefundService<string>(_db, _mollieClient, _eventDispatcher, options, NullLogger<RefundService<string>>.Instance);

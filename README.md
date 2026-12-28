@@ -85,9 +85,9 @@ CashierMollie provides a fluent, expressive API for managing [Mollie](https://ww
 - **Payment method update** -- initiate payment method changes via first payment flow
 - **Mandate management** -- check mandate validity and revoke mandates
 - **Chargeback detection** -- automatic tracking and events for chargebacks
-- **Invoices** -- not built. `IInvoiceGenerator<TKey>` is obsolete: **nothing calls it**, and the application fails at startup when you register your own. Create invoices in your `OrderPaymentPaid<TKey>` handler.
+- **Invoices** -- not built. Create them in your `OrderPaymentPaid<TKey>` handler.
 - **Webhook handling** -- opt-in middleware for automatic processing of Mollie payment notifications
-- **Event system** -- 30 domain events via pluggable `ICashierEventDispatcher`
+- **Event system** -- 24 domain events via pluggable `ICashierEventDispatcher`
 - **EF Core integration** -- 8 entities across 8 tables with a single `ModelBuilder` extension
 - **Generic owner key** -- supports `string`, `int`, `Guid`, or any `IEquatable<TKey>` type for your user model
 - **Dependency injection** -- first-class ASP.NET Core DI support with a single `AddCashierMollie<TKey>()` call
@@ -859,10 +859,6 @@ either engine it can keep a dunning schedule for you ([Dunning](#dunning-mollien
 processing pass, without limit, and a charge that failed after Mollie accepted it went unnoticed:
 the webhook found no local row for it.
 
-> **Known API wart:** `OrderPaymentFailedDueToInvalidMandate<TKey>` is declared and unit-tested but
-> is **never dispatched** by any code path in this version. Do not build on it. `OrderPaymentFailed`
-> is the event you will actually receive.
-
 ### Available events
 
 | Event | Description |
@@ -879,24 +875,18 @@ the webhook found no local row for it.
 | `SubscriptionQuantityUpdated<TKey>` | Subscription quantity was updated |
 | `OrderPaymentPaid<TKey>` | A payment was successfully processed |
 | `OrderPaymentFailed<TKey>` | A payment attempt failed -- see [who retries](#who-retries-a-failed-payment-read-before-handling-orderpaymentfailed) |
-| `OrderPaymentFailedDueToInvalidMandate<TKey>` | ⚠️ **Never dispatched in this version.** Declared and unit-tested, but no code path raises it. Do not build on it. |
 | `FirstPaymentPaid<TKey>` | First payment (mandate creation) succeeded |
 | `FirstPaymentFailed<TKey>` | First payment (mandate creation) failed |
-| `MandateUpdated<TKey>` | ⚠️ **Never dispatched in this version.** Declared and unit-tested, but no code path raises it. Do not build on it. |
 | `MandateCleared<TKey>` | Owner's mandate was removed |
 | `CouponApplied<TKey>` | A coupon was redeemed on a subscription |
 | `CreditAdded<TKey>` | Credit was added to owner's balance |
 | `CreditApplied<TKey>` | Credit was consumed from owner's balance |
 | `RefundInitiated<TKey>` | A refund was initiated |
-| `RefundProcessed<TKey>` | ⚠️ **Never dispatched in this version.** Declared and unit-tested, but no code path raises it. Do not build on it. |
-| `RefundFailed<TKey>` | ⚠️ **Never dispatched in this version.** Declared and unit-tested, but no code path raises it. Do not build on it. |
 | `ChargebackReceived<TKey>` | A chargeback was received |
 | `OrderCreated<TKey>` | A new order was created |
 | `OrderProcessed<TKey>` | Dispatched when the `Managed` engine has billed an order item and written the order header for it. Carries the order id. Never dispatched before 0.5.0, because nothing created an order header outside one-off charges. |
 | `ChargeRecordingFailed<TKey>` | `Managed` engine: Mollie accepted a charge for an order item, but storing it locally failed. Carries the order item, subscription, Mollie payment id, amount and currency. The item stays due and no `OrderPaymentFailed` is dispatched; alert an operator and reconcile against Mollie. |
 | `ChargeLookupFailed<TKey>` | `Managed` engine: a cycle charge was interrupted and Mollie could not be asked whether its payment exists, `ChargeLookupMaxAttempts` passes in a row (default 24). Carries the order item, subscription, Mollie customer id, the number of attempts and the last error. Dispatched once per item; the item stays due and uncharged while the answer is missing, and later passes keep asking. Check the customer's payments at Mollie for metadata `cashier_order_item`. |
-| `OrderInvoiceAvailable<TKey>` | ⚠️ **Never dispatched in this version.** Declared and unit-tested, but no code path raises it. Do not build on it. |
-| `BalanceTurnedStale<TKey>` | ⚠️ **Never dispatched in this version.** Declared and unit-tested, but no code path raises it. Do not build on it. |
 
 ### Handling events
 
@@ -1303,9 +1293,7 @@ All settings are bound from the `CashierMollie` section in your configuration:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `ApiKey` | `string` | `""` | ⚠️ **Not read by this library.** Your own `AddMollieApi()` call authenticates the Mollie client. Consumers may still bind this section and read the key themselves -- at least one uses it to decide whether to wire billing at all -- so do **not** remove it from your configuration on the strength of this row. |
 | `Currency` | `string` | `"EUR"` | Default currency for payments ([ISO 4217](https://en.wikipedia.org/wiki/ISO_4217)) |
-| `Locale` | `string` | `"de_DE"` | Obsolete. **Not read by this library.** No request it sends carries a locale; setting it logs a warning at startup. Remove the setting. |
 | `WebhookPath` | `string` | `"/cashier/webhook"` | **Local path the middleware matches.** Must correspond to the path component of `WebhookUrl`. |
 | `WebhookUrl` | `string` | `""` (falls back to `WebhookPath`) | **Absolute URL sent to Mollie** for payment callbacks, e.g. `"https://yourdomain.com/cashier/webhook"`. Mollie requires an absolute HTTPS URL -- leaving this empty sends the relative `WebhookPath` instead, which fails once real payments start. |
 | `FirstPaymentRedirectUrl` | `string` | `"/billing/success"` | URL to redirect after the first payment / mandate authorization |
@@ -1348,8 +1336,8 @@ CashierMollie covers the full subscription lifecycle, dual billing engines, coup
 - [x] **Payment method update** -- flow for customers to change their payment method
 - [x] **Mandate management** -- check validity and revoke mandates
 - [x] **Chargeback handling** -- tracking and events for chargebacks
-- [ ] **Invoices** -- create them in your `OrderPaymentPaid<TKey>` handler; the obsolete `IInvoiceGenerator<TKey>` hook is never called
-- [x] **Order model** -- orders and order items, with the caveat that an order *header* is only created by one-off charges; the Managed engine schedules order items with `OrderId` left null, and nothing sets `Number`, sets `ProcessedAt` or raises the order-processed event
+- [ ] **Invoices** -- create them in your `OrderPaymentPaid<TKey>` handler
+- [x] **Order model** -- orders and order items; order headers are written by one-off charges and by the `Managed` engine
 - [x] **Upgrade with credit** -- `UpgradeAsync` credits the unused days of replaced subscriptions and refunds a surplus (`MollieNative`, 0.6.0). The `Prorate` flag itself still throws
 - [ ] **Invoice generation** -- built-in HTML/PDF invoice renderer
 - [x] **Plan pricing resolution** -- `IPlanPriceResolver<TKey>`, configurable by default, for `MollieNative` (0.6.0). `Managed` still charges what the consumer puts on the order item

@@ -428,23 +428,13 @@ exists — the consumer owns `OrderItem.UnitPrice`.
 
 ## API surface
 
-### Declared events that nothing dispatches
+### No event, hook or option without an effect (closed 2026-12-28)
 
-Reserved, measured and pinned by tests: `BalanceTurnedStale`, `MandateUpdated`,
-`OrderInvoiceAvailable`, `OrderPaymentFailedDueToInvalidMandate`, `RefundFailed`,
-`RefundProcessed`.
-
-Each opens its XML summary with `RESERVED -- no service dispatches this event`, which ships inside
-the package, so the text appears in IntelliSense. Architecture tests fail in both directions: a new
-undispatched event, or a wired event still listed as reserved.
-
-`OrderProcessed` was a seventh name here until 0.5.0 and **is dispatched now** by the Managed
-engine's order header. Same lag as the options entry above, same cause: the pinned set in the test,
-the XML summary and the README row were all corrected, and this file was not -- so the heading said
-"Seven" and the list named a live event. Both lines are pinned as of 2026-11-07.
-
-Since 2026-12-23 all six are `[Obsolete]`; the message says they are never raised and what to do
-instead. Open: remove them at the next major version.
+Six events that nothing raised, the never-called invoice hook (`IInvoiceGenerator<TKey>`) and the
+options `Locale` and `ApiKey` are removed. There are no exception lists any more:
+`EventSurfaceTests` fails for a declared event that production code does not raise, and
+`OptionsSurfaceTests` for a settable option that nothing reads. A checkout locale, if wanted, is a
+per-request parameter.
 
 ### The options detector counted writes as reads (fixed)
 
@@ -465,68 +455,6 @@ unread options back to three as a result.
 Two things worth keeping from it: a detector whose criterion is "the name appears" cannot distinguish
 reading from writing, and the sentences that document a gap **mention the gap's identifiers**, so the
 comment stripper is what keeps the documentation from hiding what it documents.
-
-### Options this library reads nowhere
-
-Unread, measured and pinned by tests: `ApiKey`, `Locale`.
-
-- `ApiKey` — the Mollie client is authenticated by the consumer's own `AddMollieApi()` call, not
-  from here. **This is a declared configuration slot, not a dead one:** consumers bind this section
-  and read the key themselves. Do not drop it from your configuration on the strength of this line.
-- `Locale` — never sent to Mollie. Mis-shaped as configuration: a checkout locale is per-request
-  data, so a single configured value contradicts any per-user language choice. If it is ever wired,
-  the default must change to "unset sends nothing" **in the same commit** — it currently defaults to
-  `de_DE`, so naive wiring would force German checkout pages on every consumer.
-
-`OrderNumberFormat` was the third name here until 0.5.0 and **is read now** -- the Managed engine
-builds the order number from it (measured at `ManagedBillingEngine.cs:259` and `:268`), so it stays
-rather than going at the next major. The XML summary, the README row and the architecture tests
-were all corrected when it was wired; this entry was not, and said "never read" for a day beside
-code that read it.
-
-Each name in the line above is marked `NOT READ BY THIS LIBRARY` in its XML summary, carries a
-README row marked as unread, and is pinned in both directions -- wiring one up fails a test, and so
-does adding a settable option nothing reads. **Since 2026-11-07 the line above is pinned too**, so
-this entry cannot lag the code again the way it just did.
-
-The heading carries no count on purpose. This file's own first rule is that every number in it goes
-stale, and the previous heading said "Three" while the set was two.
-
-Since 2026-12-23 `Locale` is `[Obsolete]` and setting it logs a startup warning. Open: remove it at
-the next major, or build it properly as a per-request parameter.
-
-### The invoice hook is never invoked
-
-`IInvoiceGenerator<TKey>.GenerateAsync` has zero call sites; its only reference outside the
-interface is the null implementation. It is a **callback** — the library owns orders and would hand
-one over — so replacing it in DI with a real implementation produces no calls and no way to notice.
-Marked as such on both the interface and the null implementation.
-
-This was downstream of the order-header gap below: there was nothing to hand over. Since
-2026-11-07 there is -- the Managed engine writes a header and dispatches `OrderProcessed`. So the
-gap is no longer "nothing to give it"; it is that **nothing will ever call it**.
-
-**Decided 2026-11-07: do not call it, and remove the interface at the next major.** Calling
-`GenerateAsync` needs the generator in `ManagedBillingEngine`'s constructor -- a parameter on a
-public constructor, which is breaking, so it fell outside the approval that covered the header. Of
-the three ways out, the chosen one is the third:
-
-- an optional constructor parameter -- keeps the seam alive at the cost of a constructor overload
-  nobody asked for, and an interface whose default implementation does nothing;
-- a required one -- breaking, for a callback that no consumer has asked for;
-- **don't call it.** `OrderProcessed<TKey>` already carries the order id and the owner, so a
-  consumer who wants an invoice generates it from their own event handler, with their own
-  dependencies, in their own lifetime. That is strictly more capable than the callback: the handler
-  can see the whole order, the callback would have seen what we chose to pass.
-
-So `IInvoiceGenerator<TKey>`, `NullInvoiceGenerator` and their DI registration go at the next
-major. Until then they stay declared and marked as uninvoked, because **removing them is the
-breaking change and shipping them while silently believing otherwise is the bug** -- the same
-shape as `Prorate`.
-
-Since 2026-12-23 both are `[Obsolete]`, and a consumer's own implementation makes the application
-fail at startup (`InvoiceGeneratorGuard`). Grouped with the dispatchless events and `Locale` above; all of it waits
-for one major, rather than spending a breaking release each.
 
 ### The order header: written by the Managed engine since 2026-11-07
 

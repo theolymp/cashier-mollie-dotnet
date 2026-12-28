@@ -1,4 +1,3 @@
-#pragma warning disable CS0618 // Covers members that are obsolete but still shipped.
 using CashierMollie.Data;
 using CashierMollie.Extensions;
 using CashierMollie.Interfaces;
@@ -179,17 +178,6 @@ public class ServiceCollectionExtensionsTests
         Assert.Contains(services, d =>
             d.ServiceType == typeof(ICouponRepository) &&
             d.ImplementationType == typeof(ConfigCouponRepository) &&
-            d.Lifetime == ServiceLifetime.Scoped);
-    }
-
-    [Fact]
-    public void AddCashierMollie_RegistersDefaultInvoiceGenerator()
-    {
-        var services = CreateServicesWithDefaults();
-
-        Assert.Contains(services, d =>
-            d.ServiceType == typeof(IInvoiceGenerator<string>) &&
-            d.ImplementationType == typeof(NullInvoiceGenerator<string>) &&
             d.Lifetime == ServiceLifetime.Scoped);
     }
 

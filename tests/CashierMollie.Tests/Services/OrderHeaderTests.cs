@@ -20,7 +20,7 @@ namespace CashierMollie.Tests.Services;
 /// Until 0.5.0 the library's only <c>new Order&lt;TKey&gt;</c> was in <c>ChargeBuilder</c>, so this
 /// engine created order <i>items</i> and never a header. The consequences were all visible and all
 /// unasserted: <c>Number</c> never set, <c>ProcessedAt</c> never set, <c>OrderProcessed</c> never
-/// dispatched, and <c>IInvoiceGenerator</c> with nothing to receive.
+/// dispatched.
 ///
 /// The money columns mirror what was <b>charged</b>, because that is the only way an order and its
 /// payment reconcile. <c>Tax</c> is 0 on purpose: no billing path in this library adds tax to a
