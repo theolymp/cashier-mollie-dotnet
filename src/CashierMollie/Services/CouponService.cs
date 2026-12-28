@@ -84,9 +84,9 @@ public class CouponService<TKey> : ICouponService<TKey> where TKey : IEquatable<
     public async Task<CouponDiscount> CalculateActiveDiscountAsync(TKey ownerId,
         string subscriptionName, decimal unitPrice, int quantity, CancellationToken ct = default)
     {
-        var redeemed = await ActiveRedemptions(ownerId, subscriptionName)
-            .OrderBy(c => c.CreatedAt)
-            .FirstOrDefaultAsync(ct);
+        // Oldest first, decided here: SQLite cannot order by a DateTimeOffset.
+        var redeemed = (await ActiveRedemptions(ownerId, subscriptionName).ToListAsync(ct))
+            .MinBy(c => c.CreatedAt);
 
         if (redeemed is null)
         {
@@ -113,9 +113,9 @@ public class CouponService<TKey> : ICouponService<TKey> where TKey : IEquatable<
     public async Task ConsumeRedemptionAsync(TKey ownerId, string subscriptionName,
         CancellationToken ct = default)
     {
-        var redeemed = await ActiveRedemptions(ownerId, subscriptionName)
-            .OrderBy(c => c.CreatedAt)
-            .FirstOrDefaultAsync(ct);
+        // Oldest first, decided here: SQLite cannot order by a DateTimeOffset.
+        var redeemed = (await ActiveRedemptions(ownerId, subscriptionName).ToListAsync(ct))
+            .MinBy(c => c.CreatedAt);
 
         if (redeemed is null)
         {
