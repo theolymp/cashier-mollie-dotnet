@@ -471,7 +471,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         // Left open so that the status comparison sees the real status as new. One attempt: on a
         // concurrent write Mollie delivers again.
         var (payment, _, _) = await ChargeRecords.RecordAsync(_db, charge, molliePayment.Id, "open",
-            () => Outbox, attempts: 1);
+            _time.GetUtcNow(), () => Outbox, attempts: 1);
         return payment;
     }
 

@@ -681,7 +681,8 @@ decimal places at most.
 - **Same key, other amount, currency, description or metadata:** `ChargeConflictException`.
 - **`ChargeUnresolvedException`** means you do not know yet whether the customer was charged. Repeat
   later **with the same key**; a new key charges again. A request Mollie does not show is sent again
-  only 5 minutes after it was last sent. If Mollie cannot be asked at all, nothing is sent and
+  only 5 minutes after it was last sent, and a process held up for more than a minute before sending
+  does not send at all. If Mollie cannot be asked at all, nothing is sent and
   `ChargeUnresolved<TKey>` is raised once.
 - **Mollie refusing the request** (4xx, except 408, 409 and 429) frees the key: nothing was charged.
 - `RequiresAction` is true only with a `CheckoutUrl`. A repeat of a finished checkout has neither;
