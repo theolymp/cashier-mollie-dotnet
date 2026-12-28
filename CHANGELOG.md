@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed (order header)
+- A webhook now sets `Order.MolliePaymentStatus` and, when paid, `Order.ProcessedAt` on the order of
+  that payment. Before, the order of a one-off charge never left the state it was created in.
+
 ### Changed (Managed: tax rate unset)
 - **Breaking:** `Managed` payments carry `TaxRatePercent = null` instead of 0. The engine adds no tax
   and does not know the rate; 0 read like a 0 % invoice. Rows written earlier keep their 0.
