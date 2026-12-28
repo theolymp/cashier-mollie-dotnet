@@ -306,6 +306,44 @@ public sealed class NativeBillingTests : IDisposable
         Assert.Equal(9.99m, sub.CycleValueNet);
     }
 
+    [Theory]
+    [InlineData(false)] // first webhook of the old charge arrives after the swap
+    [InlineData(true)]  // recorded as open before the swap, paid after it
+    public async Task Downgrade_ALatePaymentAtTheOldPrice_KeepsThePlanAndItsValue(bool seenBeforeSwap)
+    {
+        var sub = await SeedRegistered("team", 24.99m, startedDaysAgo: 30);
+        if (seenBeforeSwap)
+        {
+            _mollie.GetPaymentAsync("tr_old", Arg.Any<CancellationToken>())
+                .Returns(MolliePayment("tr_old", "open", "mdt_1", "sub_reg", 29.74m));
+            await _webhook.HandlePaymentAsync("tr_old");
+        }
+
+        await _engine.SwapPlanAsync(sub, "pro");
+        _mollie.GetPaymentAsync("tr_old", Arg.Any<CancellationToken>())
+            .Returns(MolliePayment("tr_old", "paid", "mdt_1", "sub_reg", 29.74m));
+        await _webhook.HandlePaymentAsync("tr_old");
+
+        Assert.Equal("team", sub.Plan);
+        Assert.Equal("pro", sub.NextPlan);
+        Assert.Equal(24.99m, sub.CycleValueNet);
+        Assert.Equal(24.99m, (await _db.Payments.SingleAsync(p => p.MolliePaymentId == "tr_old")).AmountNet);
+    }
+
+    [Fact]
+    public async Task ALateWebhookOfAnOlderCycle_LeavesTheRunningCycleAlone()
+    {
+        var sub = await SeedRegistered("team", 24.99m, startedDaysAgo: 3);
+        DateTimeOffset? started = sub.CycleStartedAt;
+        var old = MolliePayment("tr_older", "paid", "mdt_1", "sub_reg", 29.74m);
+        old.CreatedAt = DateTime.UtcNow.AddDays(-33);
+        _mollie.GetPaymentAsync("tr_older", Arg.Any<CancellationToken>()).Returns(old);
+
+        await _webhook.HandlePaymentAsync("tr_older");
+
+        Assert.Equal(started, sub.CycleStartedAt);
+    }
+
     // ── Cancel and resume ───────────────────────────────────────────────
 
     [Fact]
