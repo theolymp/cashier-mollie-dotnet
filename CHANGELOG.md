@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Changed (Managed: tax rate unset)
+- **Breaking:** `Managed` payments carry `TaxRatePercent = null` instead of 0. The engine adds no tax
+  and does not know the rate; 0 read like a 0 % invoice. Rows written earlier keep their 0.
+
 ### Added (sample: request signing)
 - The sample signs its Mollie calls when `CashierMollie:RequestSigningPrivateKey` is set, and the
   test-mode run explains a 401. The messages for a rejected key now also name unsigned requests.

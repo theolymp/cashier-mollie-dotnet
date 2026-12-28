@@ -802,7 +802,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 // The charge as a payment row, so the webhook finds it: a later failure (a SEPA
                 // debit returned, a card declined) makes the subscription past_due and the amount
                 // payable through PayOutstandingAsync, as on MollieNative. Without the row the
-                // webhook ignored every Managed charge. Tax is 0 for the same reason as on the order.
+                // webhook ignored every Managed charge. The tax rate stays unset: the engine charges
+                // UnitPrice as stored and cannot know how much tax it contains.
                 Payment<TKey>? payment = molliePayment is null ? null : new Payment<TKey>
                 {
                     OwnerId = item.OwnerId,
@@ -813,7 +814,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                     Amount = net,
                     Currency = item.Currency,
                     AmountNet = net,
-                    TaxRatePercent = 0m,
+                    TaxRatePercent = null, // unknown: this engine adds no tax
                 };
                 if (payment is not null)
                     _db.Payments.Add(payment);
@@ -989,7 +990,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
             Amount = net,
             Currency = item.Currency,
             AmountNet = net,
-            TaxRatePercent = 0m,
+            TaxRatePercent = null, // unknown: this engine adds no tax
             FailedAt = failedAt,
         };
         _db.Payments.Add(failed);

@@ -556,7 +556,7 @@ CashierMollie supports two billing strategies via the `IBillingEngine<TKey>` str
 **Managed** -- runs its own billing cycle locally. Schedules `OrderItem` records with `ProcessAt` dates and creates on-demand recurring payments via Mollie mandates. Requires the `CashierBackgroundService` (registered automatically).
 
 > **`Managed` adds no tax.** It charges `OrderItem.UnitPrice * Quantity` exactly as stored and
-> records tax rate 0, also when the plan has a `TaxRatePercent`. Set `UnitPrice` to the amount the
+> leaves `Payment.TaxRatePercent` null (unknown, not 0 %), also when the plan has a `TaxRatePercent`. Set `UnitPrice` to the amount the
 > customer pays, for example `Money.Gross(net, rate)`, and compute the invoice tax yourself.
 
 A due item that is not billed is logged and counted: meter `CashierMollie`, counter

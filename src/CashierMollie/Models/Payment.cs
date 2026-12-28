@@ -50,7 +50,9 @@ public class Payment<TKey> : IHasTimestamps where TKey : IEquatable<TKey>
     /// </summary>
     public decimal? AmountNet { get; set; }
 
-    /// <summary>Tax rate in percent the payment was charged at; null where <see cref="AmountNet"/> is.</summary>
+    /// <summary>Tax rate in percent the payment was charged at. Null where <see cref="AmountNet"/> is, and
+    /// on <c>Managed</c> payments, whose rate the library does not know: there <see cref="AmountNet"/> is the
+    /// amount charged as stored. Null is not 0: 0 means a priced 0 %, such as reverse charge.</summary>
     public decimal? TaxRatePercent { get; set; }
 
     /// <summary>
