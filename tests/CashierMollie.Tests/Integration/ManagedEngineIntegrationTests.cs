@@ -154,7 +154,7 @@ public class ManagedEngineIntegrationTests : IDisposable
         Assert.Equal("pro", result.Subscription.Plan);
 
         // 2. Swap plan — ManagedEngine sets NextPlan (deferred swap)
-        var swapped = await _cashier.SwapAsync(owner, "default", "team");
+        var swapped = await _cashier.SwapAsync(owner, "default", "team", new SwapOptions { UnitPrice = 29m });
         Assert.Equal("pro", swapped.Plan);     // Plan stays until next billing cycle
         Assert.Equal("team", swapped.NextPlan); // NextPlan is set
 

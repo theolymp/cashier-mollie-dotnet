@@ -78,7 +78,7 @@ CashierMollie provides a fluent, expressive API for managing [Mollie](https://ww
 - **Trial periods** -- built-in support for trial days
 - **Grace periods** -- cancelled subscriptions remain active until the billing period ends
 - **Quantity management** -- update, increment, and decrement `Subscription.Quantity`. ⚠️ **Not seat-based billing**: no billing path reads that field, so changing it does not change what is charged
-- **Coupon system** -- fixed and percentage-based discounts with pluggable `ICouponRepository` and `ICouponHandler`. ⚠️ **No billing path applies a discount**: the handler is a calculator you call yourself, and `WithCoupon()` on the subscription builder is inert -- see [Coupons](#coupons)
+- **Coupon system** -- fixed and percentage-based discounts with pluggable `ICouponRepository` and `ICouponHandler`. Only the `Managed` engine applies a discount to its charges; `MollieNative` records the coupon and charges the full price -- see [Coupons](#coupons)
 - **Credit / balance system** -- add, apply, and check account credit balances per currency
 - **One-off charges** -- fluent `IChargeBuilder` for single payments with or without mandate
 - **Refund system** -- partial and complete refunds via Mollie with local tracking
@@ -369,7 +369,8 @@ After resuming, the subscription is active again and `OnGracePeriodAsync()` retu
 > still changes only its label.
 >
 > **`Managed`** advances the plan at the next cycle. Give the new price with
-> `new SwapOptions { UnitPrice = 9.99m }`, or the next cycle is charged at the old one. `SwapOptions.Prorate` throws on both.
+> `new SwapOptions { UnitPrice = 9.99m }`: a swap to another plan without it throws `CashierException`,
+> also when both plans cost the same. `Managed` never prorates, and `SwapOptions.Prorate` throws on both engines.
 
 ```csharp
 // Swap to a different plan
@@ -577,7 +578,8 @@ CashierMollie supports two billing strategies via the `IBillingEngine<TKey>` str
 ## Coupons
 
 A coupon is validated and recorded when the subscription is created, and on the `Managed` engine it
-reduces every recurring charge until its cycles are used up.
+reduces every recurring charge until its cycles are used up. **`MollieNative` does not apply coupons:**
+it records the redemption and Mollie charges the full price.
 
 > **What changed, and what it depends on.** Up to and including 0.4.0, `WithCoupon()` stored the
 > code and nothing read it: full price, no redemption, no event, no error. It is wired now, and the
@@ -587,7 +589,7 @@ reduces every recurring charge until its cycles are used up.
 > |---|---|---|
 > | Code validated on create | yes -- unknown code throws | yes |
 > | Redemption recorded | yes | yes |
-> | Recurring charge reduced | **yes**, by the handler's discount, until `Times` cycles are spent | **no** -- this engine makes no recurring charge at all, and logs a warning saying so |
+> | Recurring charge reduced | **yes**, by the handler's discount, until `Times` cycles are spent | **no** -- Mollie charges the full price on its own schedule, and the library logs a warning |
 >
 > A cycle discounted to 0 is delivered without a payment (`Managed`): no call to Mollie, an order
 > over 0, one coupon cycle spent, and the next cycle is charged as usual.

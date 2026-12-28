@@ -254,18 +254,25 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
 
         // ManagedEngine: set NextPlan for next-cycle swap by default.
         // The plan swap takes effect when the next OrderItem is processed.
+        var pending = await _db.OrderItems
+            .Where(i => i.SubscriptionId == subscription.Id && i.ProcessedAt == null)
+            .ToListAsync(ct);
+
         if (options?.UnitPrice is { } unitPrice)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(unitPrice, nameof(options));
-            var pending = await _db.OrderItems
-                .Where(i => i.SubscriptionId == subscription.Id && i.ProcessedAt == null)
-                .ToListAsync(ct);
             if (pending.Count == 0)
                 throw new CashierException($"Subscription {subscription.Id} has no pending order item to price.");
             if (pending.Exists(i => IsChargingMark(i.MolliePaymentStatus)))
                 throw new CashierException($"Subscription {subscription.Id} is being charged; swap again later.");
             foreach (var item in pending)
                 item.UnitPrice = unitPrice;
+        }
+        else if (pending.Count > 0 && newPlan != (subscription.NextPlan ?? oldPlan))
+        {
+            // The price lives on the order item; without a new one the old amount would be charged.
+            throw new CashierException(
+                $"Swapping subscription {subscription.Id} to another plan needs SwapOptions.UnitPrice.");
         }
 
         subscription.NextPlan = newPlan;
