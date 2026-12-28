@@ -471,16 +471,18 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         // Left open so that the status comparison sees the real status as new. One attempt: on a
         // concurrent write Mollie delivers again.
         var (payment, _, _) = await ChargeRecords.RecordAsync(_db, charge, molliePayment.Id, "open",
-            _time.GetUtcNow(), () => Outbox, attempts: 1);
+            _time.GetUtcNow(), () => Outbox, _logger, attempts: 1);
         return payment;
     }
 
     [LoggerMessage(Level = LogLevel.Error,
-        Message = "Payment {MolliePaymentId} names a one-off charge that is not stored; not recorded")]
+        Message = "Payment {MolliePaymentId} names a one-off charge that is not stored; not recorded. "
+            + "Check it in the Mollie dashboard: the database may have been restored or belong to another environment")]
     private partial void LogChargeMissing(string molliePaymentId);
 
     [LoggerMessage(Level = LogLevel.Error,
-        Message = "Payment {MolliePaymentId} does not fit the stored charge {ChargeId}; not recorded")]
+        Message = "Payment {MolliePaymentId} does not fit the stored charge {ChargeId}; not recorded. "
+            + "Compare customer, amount and currency in the Mollie dashboard with cashier_charges; refund it if it is not owed")]
     private partial void LogChargeMismatch(string molliePaymentId, long chargeId);
 
     /// <summary>

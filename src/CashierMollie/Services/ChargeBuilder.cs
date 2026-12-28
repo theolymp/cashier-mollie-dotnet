@@ -277,6 +277,7 @@ public partial class ChargeBuilder<TKey> : IChargeBuilder<TKey> where TKey : IEq
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
+            LogChargeNoAnswer(_logger, _idempotencyKey, charge.Reference, ex);
             throw new ChargeUnresolvedException(
                 $"No answer from Mollie for the charge '{_idempotencyKey}'; repeat later with the same key.", ex);
         }
@@ -289,7 +290,7 @@ public partial class ChargeBuilder<TKey> : IChargeBuilder<TKey> where TKey : IEq
         string? checkoutUrl)
     {
         var (payment, order, outbox) = await ChargeRecords.RecordAsync(_db, charge, molliePaymentId, status,
-            _time.GetUtcNow(), Outbox);
+            _time.GetUtcNow(), Outbox, _logger);
         var result = new ChargeResult<TKey>(payment, order, checkoutUrl, checkoutUrl is not null);
 
         // Through the outbox: the customer is charged now, so a throwing handler must not make
@@ -308,7 +309,7 @@ public partial class ChargeBuilder<TKey> : IChargeBuilder<TKey> where TKey : IEq
 
     private async Task ReportUnresolvedAsync(Charge<TKey> charge, Exception error, CancellationToken ct)
     {
-        LogChargeUnresolved(_logger, _idempotencyKey, error);
+        LogChargeUnresolved(_logger, _idempotencyKey, charge.Reference, error);
         try
         {
             charge.UnresolvedSince ??= _time.GetUtcNow();
@@ -331,8 +332,15 @@ public partial class ChargeBuilder<TKey> : IChargeBuilder<TKey> where TKey : IEq
     private static partial void LogEventsAfterChargeFailed(ILogger logger, string molliePaymentId, Exception ex);
 
     [LoggerMessage(Level = LogLevel.Error,
-        Message = "Charge '{Key}': the outcome is unknown and Mollie could not be asked")]
-    private static partial void LogChargeUnresolved(ILogger logger, string key, Exception ex);
+        Message = "Charge '{Key}' (cashier_charge {Reference}): the outcome is unknown and Mollie could not be asked. "
+            + "Do not charge again under a new key. Repeat with the same key once Mollie answers, "
+            + "or look for the reference in the Mollie dashboard")]
+    private static partial void LogChargeUnresolved(ILogger logger, string key, string reference, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Charge '{Key}' (cashier_charge {Reference}): no answer from Mollie, the customer may have been charged. "
+            + "Do not charge again under a new key; repeat with the same key")]
+    private static partial void LogChargeNoAnswer(ILogger logger, string key, string reference, Exception ex);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Charge '{Key}': reporting it as unresolved failed")]
     private static partial void LogReportFailed(ILogger logger, string key, Exception ex);

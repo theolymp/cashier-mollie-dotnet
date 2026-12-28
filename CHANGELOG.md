@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   transaction. Before, a repeat after Mollie's hour, or without a key, charged again. Amounts with
   more than two decimal places are refused, and `RequiresAction` is true only with a `CheckoutUrl`.
 - A one-off charge Mollie reports `paid` or `failed` at once now gets `PaidAt` or `FailedAt`.
+- Every unclear one-off charge is logged as an Error that says what to do, also a lost answer and
+  a second payment, which were silent without an event handler. Upgrade and rollback: see
+  "Database Schema" in the README.
 - A `408` from Mollie no longer counts as a refusal, for one-off and `Managed` charges: the outcome
   is unknown.
 

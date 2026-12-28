@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using CashierMollie.Data;
 using CashierMollie.Events;
 using CashierMollie.Models;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 namespace CashierMollie.Services;
 
 /// <summary>What the charge builder and the webhook do alike for a one-off charge.</summary>
-internal static class ChargeRecords
+internal static partial class ChargeRecords
 {
     /// <summary>Metadata key every one-off charge carries at Mollie; reserved.</summary>
     public const string MetadataKey = "cashier_charge";
@@ -24,11 +25,12 @@ internal static class ChargeRecords
     /// <param name="molliePaymentId">The payment Mollie made for it.</param>
     /// <param name="status">Its status; <c>open</c> leaves the status and its events to the caller.</param>
     /// <param name="now">Stamped as <c>PaidAt</c> or <c>FailedAt</c> with a final status.</param>
+    /// <param name="logger">Where a second payment for the charge is reported.</param>
     /// <param name="newOutbox">The outbox the events are recorded in.</param>
     /// <param name="attempts">How often to read again after another writer got in between.</param>
     public static async Task<(Payment<TKey> Payment, Order<TKey> Order, OutboxService<TKey> Outbox)> RecordAsync<TKey>(
         CashierDbContext<TKey> db, Charge<TKey> charge, string molliePaymentId, string status,
-        DateTimeOffset now, Func<OutboxService<TKey>> newOutbox, int attempts = 3)
+        DateTimeOffset now, Func<OutboxService<TKey>> newOutbox, ILogger logger, int attempts = 3)
         where TKey : IEquatable<TKey>
     {
         for (var attempt = 1; ; attempt++)
@@ -76,6 +78,7 @@ internal static class ChargeRecords
                 else
                 {
                     // Keep the first: both payments are on record, and someone has to look.
+                    LogSecondPayment(logger, charge.Reference, charge.MolliePaymentId, molliePaymentId);
                     await outbox.RecordAsync(
                         Unresolved(charge, $"Payment {molliePaymentId} is a second payment for this charge."),
                         $"ChargeMismatch:{molliePaymentId}", CancellationToken.None, withStateSave: true);
@@ -113,6 +116,11 @@ internal static class ChargeRecords
             }
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "One-off charge {Reference} has two payments, {First} and {Second}: the customer may have paid twice. "
+            + "Check both in the Mollie dashboard and refund one if both are paid")]
+    private static partial void LogSecondPayment(ILogger logger, string reference, string first, string second);
 
     public static ChargeUnresolved<TKey> Unresolved<TKey>(Charge<TKey> charge, string reason)
         where TKey : IEquatable<TKey> =>
