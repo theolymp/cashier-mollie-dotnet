@@ -95,6 +95,24 @@ public class StrandedSubscriptionTests : IDisposable
     }
 
     [Fact]
+    public async Task TheMetadataGivenAtCheckoutReachesTheScheduledItem()
+    {
+        var managed = new ManagedBillingEngine<string>(_db, new CashierMollie.Testing.FakeMollieClient(), _dispatcher,
+            Options.Create(new CashierMollieOptions { WebhookUrl = "https://example.test/hook", FirstPaymentRedirectUrl = "https://example.test/back" }), NullLogger<ManagedBillingEngine<string>>.Instance,
+            new CouponService<string>(_db, Substitute.For<ICouponRepository>(), _dispatcher));
+        var owner = new TestBillable("u1");
+        var created = await managed.CreateSubscriptionAsync(owner, "default", "pro",
+            new SubscriptionOptions { Metadata = new() { ["tenant"] = "a" } });
+        created.Subscription.Status = SubscriptionStatus.Active; // as the webhook does
+        await _db.SaveChangesAsync();
+
+        await managed.ProcessDueItemsAsync();
+
+        var item = Assert.Single(await _db.OrderItems.ToListAsync());
+        Assert.Equal("""{"tenant":"a"}""", item.Metadata);
+    }
+
+    [Fact]
     public async Task WithoutACycleStartTheScheduleFallsBackToNow_RatherThanNotScheduling()
     {
         await SeedAsync(cycleStartedAt: null);
