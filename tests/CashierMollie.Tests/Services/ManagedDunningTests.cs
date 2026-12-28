@@ -115,6 +115,7 @@ public sealed class ManagedDunningTests : IDisposable
         Assert.Equal(sub.Id, row.SubscriptionId);
         Assert.Equal(UnitPrice, row.Amount);
         Assert.Equal(UnitPrice, row.AmountNet);
+        Assert.Null(row.TaxRatePercent); // unknown, not a 0 % invoice
         Assert.Equal("mdt_1", row.MollieMandateId);
         Assert.Equal("pending", row.Status);
         Assert.Equal(SubscriptionStatus.Active, sub.Status);
@@ -135,6 +136,7 @@ public sealed class ManagedDunningTests : IDisposable
         var failed = Assert.Single(_db.Payments, p => p.Status == "failed");
         Assert.StartsWith("refused_", failed.MolliePaymentId, StringComparison.Ordinal);
         Assert.Equal(UnitPrice, failed.AmountNet);
+        Assert.Null(failed.TaxRatePercent); // unknown, not a 0 % invoice
         // The item is consumed and its successor waits; consuming it is what keeps a settled debt
         // from being charged again once the subscription is active.
         Assert.Single(_db.OrderItems, i => i.ProcessedAt != null && i.MolliePaymentStatus == "failed");
