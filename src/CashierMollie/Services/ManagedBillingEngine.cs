@@ -453,6 +453,24 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
         await _db.SaveChangesAsync(ct);
     }
 
+    /// <summary>The customer's newest valid mandate, or <c>null</c>; a failed lookup skips the item.</summary>
+    private async Task<string?> FindMandateAtMollieAsync(string customerId, long itemId, CancellationToken ct)
+    {
+        try
+        {
+            var list = await _mollieClient.GetMandateListAsync(customerId, ct);
+            return list?.Items?.Where(m => m.Status == "valid").MaxBy(m => m.CreatedAt)?.Id;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogMandateLookupFailed(ex, itemId);
+            return null;
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not look up the mandate at Mollie for order item {OrderItemId}")]
+    private partial void LogMandateLookupFailed(Exception ex, long orderItemId);
+
     public async Task ProcessDueItemsAsync(CancellationToken ct = default)
     {
         var now = DateTimeOffset.UtcNow;
@@ -493,7 +511,9 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 .Where(p => p.OwnerId!.Equals(item.OwnerId) && p.MollieMandateId != null)
                 .Select(p => new { p.CreatedAt, p.MollieMandateId })
                 .ToListAsync(ct);
-            var mandateId = mandates.MaxBy(p => p.CreatedAt)?.MollieMandateId;
+            var mandateId = mandates.MaxBy(p => p.CreatedAt)?.MollieMandateId
+                // A customer who brought a mandate has no payment here yet.
+                ?? await FindMandateAtMollieAsync(customerId, item.Id, ct);
 
             if (string.IsNullOrEmpty(mandateId))
             {
