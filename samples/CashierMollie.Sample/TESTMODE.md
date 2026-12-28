@@ -13,11 +13,16 @@ customer that steps forward on every `sync`, and every check is stored as eviden
 | `downgrade` | pro → starter | Downgrade at the end of the period. The plan stays `pro` until the cycle ends, while Mollie's amount already changes. **Mollie's next charge is booked at the new amount**, and the plan switches with that paid cycle |
 | `earlyend` | pro | Termination for good cause: the subscription ends now, at Mollie too, and the unused whole days are refunded |
 | `pastdue` | starter | Payment default. A failed cycle locks the subscription (`past_due`, not subscribed, one payment outstanding). Paying the checkout unlocks it, and Mollie charges the new mandate from then on |
+| `lateswap` | pro → starter | Downgrade while the first cycle is still open. Its payment at the old price arrives afterwards and is booked at the old net; the plan stays `pro`, the next amount at Mollie is the new one. No waiting a day |
+| `managedswap` | pro → starter | Managed engine: a swap with `SwapOptions.UnitPrice` before the cycle is due charges exactly that price |
+| `coupon` | pro | Managed engine with a 100 % coupon: the first cycle creates no payment at Mollie, the next one charges the full price |
+| `once` | – | A one-off charge sent twice with the same key, and again after it is paid: one payment at Mollie |
 | *(report)* | all | Invoice data. For every paid priced payment, gross = net at its rate, and Mollie holds the same amount |
 
 Every scenario starts the same way. It creates a Mollie customer and a SEPA mandate through the API,
 so no checkout is needed. The subscription is then created with that mandate, which makes it active
-at once and charges its first cycle from the mandate.
+at once and charges its first cycle from the mandate. The Managed scenarios price their order items
+and make them due at once; `once` has no subscription.
 
 ## What you need
 
@@ -61,6 +66,7 @@ What each scenario waits for:
 |---|---|
 | `upgrade` | first payment **paid**, then the upgrade payment **paid** |
 | `surplus`, `earlyend` | first payment **paid** |
+| `lateswap`, `managedswap`, `coupon`, `once` | the payment **paid** |
 | `downgrade` | first payment **paid**, then (a day later) Mollie's next charge **paid** |
 | `pastdue` | first payment **failed**, then pay the printed checkout with **a card or another method that creates a mandate**; a method without a mandate leaves the check "Mollie charges the new mandate" failed |
 
@@ -74,6 +80,7 @@ counts in the report.
   `1 month`) and finish within
   minutes. The credit counts whole days over the days of the running month (28 to 31), and the
   current day counts as used, so on the day of the first payment one day less than the month is left.
+- `lateswap`, `managedswap`, `coupon` and `once` need no waiting.
 - `downgrade` runs with day cycles of `TestMode:ShortCycleDays` (default 1), so Mollie's next charge comes one
   day later. Run `sync` after that charge appears, set it to paid, and `sync` once more. Whether
   Mollie accepts an interval of `1 days` has not been checked against the API yet. If Mollie
