@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed (rejected API key)
+
+- **A rejected API key (401/403) was booked as a refused payment.** The Managed engine consumed the
+  due item, wrote a failed payment, set the subscription `past_due` and counted a coupon cycle. Now
+  nothing is changed: the run stops, logs `Critical` and throws
+  `MollieCredentialsRejectedException` (also from one-off charges). Items that were booked this way
+  by an earlier version stay as they are.
+- `HasValidMandateAsync` throws the same error instead of returning `false`.
+- At start the library asks Mollie once, in the background, whether the key is accepted, and logs
+  `Critical` if it is not.
+
 ### Added (Managed, skipped billing is visible)
 
 - Meter `CashierMollie`, counter `cashier.billing.skipped`: counted on every run for each due order

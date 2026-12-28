@@ -210,7 +210,7 @@ public partial class ChargeBuilder<TKey> : IChargeBuilder<TKey> where TKey : IEq
             found = await _mollieClient.FindCustomerPaymentAsync(charge.MollieCustomerId,
                 ChargeRecords.MetadataKey, charge.Reference, charge.CreatedAt.AddDays(-1), ct);
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
+        catch (Exception ex) when (!ct.IsCancellationRequested && !MollieCredentialsRejectedException.IsRejection(ex))
         {
             await ReportUnresolvedAsync(charge, ex, ct);
             throw new ChargeUnresolvedException(
@@ -260,7 +260,7 @@ public partial class ChargeBuilder<TKey> : IChargeBuilder<TKey> where TKey : IEq
                     charge.Currency, _description, _options.FirstPaymentRedirectUrl,
                     _options.EffectiveWebhookUrl, metadata, ct);
         }
-        catch (Exception ex) when (ManagedBillingEngine<TKey>.IsRefusal(ex))
+        catch (Exception ex) when (ManagedBillingEngine<TKey>.IsRefusal(ex) || MollieCredentialsRejectedException.IsRejection(ex))
         {
             // Mollie said no, so nothing was charged and the key is free again.
             _db.Charges.Remove(charge);
@@ -273,6 +273,8 @@ public partial class ChargeBuilder<TKey> : IChargeBuilder<TKey> where TKey : IEq
                 _db.Entry(charge).State = EntityState.Detached;
             }
 
+            if (MollieCredentialsRejectedException.IsRejection(ex))
+                throw new MollieCredentialsRejectedException(ex);
             throw;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)

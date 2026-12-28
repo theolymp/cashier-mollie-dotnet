@@ -1,3 +1,6 @@
+using CashierMollie.Exceptions;
+using CashierMollie.Interfaces;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -9,6 +12,10 @@ namespace CashierMollie.Services;
 /// they are actually running, and are warned about a webhook URL Mollie cannot call back.
 /// </summary>
 /// <remarks>
+/// It also asks Mollie once, in the background, whether the API key is accepted, and logs
+/// <see cref="LogLevel.Critical"/> if it is not: an application with nothing due would otherwise
+/// run for weeks on a revoked key.
+///
 /// Both checks exist because the failure modes are silent. The billing engine is chosen by a
 /// default, so a consumer who never sets it runs semantics they never picked -- and the two engines
 /// differ in how a failed payment is retried. The webhook URL falls back to the local
@@ -25,14 +32,18 @@ public sealed partial class CashierStartupDiagnostics : IHostedService
 {
     private readonly CashierMollieOptions _options;
     private readonly ILogger<CashierStartupDiagnostics> _logger;
+    private readonly IServiceScopeFactory? _scopeFactory;
 
     /// <summary>Initializes a new instance of <see cref="CashierStartupDiagnostics"/>.</summary>
     /// <param name="options">CashierMollie configuration options.</param>
     /// <param name="logger">Logger instance for diagnostic output.</param>
+    /// <param name="scopeFactory">Resolves the Mollie client for the API key check.</param>
     public CashierStartupDiagnostics(
         IOptions<CashierMollieOptions> options,
-        ILogger<CashierStartupDiagnostics> logger)
+        ILogger<CashierStartupDiagnostics> logger,
+        IServiceScopeFactory? scopeFactory = null)
     {
+        _scopeFactory = scopeFactory;
         _options = options.Value;
         _logger = logger;
     }
@@ -69,12 +80,44 @@ public sealed partial class CashierStartupDiagnostics : IHostedService
             }
         }
 
+        // Not awaited: a slow or unreachable Mollie must not delay the start.
+        if (_scopeFactory is not null)
+            _ = Task.Run(CheckApiKeyAsync, CancellationToken.None);
+
         return Task.CompletedTask;
+    }
+
+    private async Task CheckApiKeyAsync()
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var scope = _scopeFactory!.CreateScope();
+            // A payment that cannot exist: "not found" proves the key is accepted.
+            await scope.ServiceProvider.GetRequiredService<IMollieClientService>()
+                .GetPaymentAsync("tr_cashierkeycheck", timeout.Token);
+        }
+        catch (Exception ex) when (MollieCredentialsRejectedException.IsRejection(ex))
+        {
+            LogApiKeyRejected(ex);
+        }
+        catch (Exception ex)
+        {
+            LogApiKeyNotChecked(ex);
+        }
     }
 
     /// <summary>No-op; diagnostics run at startup only.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    [LoggerMessage(Level = LogLevel.Critical,
+        Message = "Mollie rejected the API key (CashierMollie:ApiKey): no payment will work until it is replaced")]
+    private partial void LogApiKeyRejected(Exception ex);
+
+    // Debug: "not found" is the good answer, and an unreachable Mollie shows up on the first real call.
+    [LoggerMessage(Level = LogLevel.Debug, Message = "API key check finished without a rejection")]
+    private partial void LogApiKeyNotChecked(Exception ex);
 
     [LoggerMessage(
         Level = LogLevel.Information,
