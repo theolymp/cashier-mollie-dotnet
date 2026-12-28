@@ -344,6 +344,50 @@ public sealed class NativeBillingTests : IDisposable
         Assert.Equal(started, sub.CycleStartedAt);
     }
 
+    [Fact]
+    public async Task Swap_TwiceInOneCycle_ReturnsToThePaidPlan_AndRefusesAUnitPrice()
+    {
+        var sub = await SeedRegistered("team", 24.99m, startedDaysAgo: 29.5);
+
+        await Assert.ThrowsAsync<NotSupportedException>(() =>
+            _engine.SwapPlanAsync(sub, "pro", new SwapOptions { UnitPrice = 1m }));
+        await _engine.SwapPlanAsync(sub, "pro");
+        await _engine.SwapPlanAsync(sub, "team");
+
+        Assert.Equal("team", sub.Plan);
+        Assert.Null(sub.NextPlan);
+        Assert.Equal(24.99m, sub.CycleValueNet);
+        await _refunds.DidNotReceiveWithAnyArgs().RefundAsync(default!, default, default, default);
+    }
+
+    [Fact]
+    public async Task Upgrade_OnTheLastDay_CreditsNothing_AndChargesTheFullPrice()
+    {
+        var pro = await SeedRegistered("pro", 9.99m, startedDaysAgo: 29.5);
+
+        var result = await _engine.UpgradeAsync(new TestBillable("u1", "cst_1", "mdt_1"), "team", "team", [pro]);
+
+        Assert.Equal(0, result.Replaced.Single().RemainingDays);
+        Assert.Equal(0m, result.CreditAppliedNet);
+        Assert.Equal(24.99m, result.ChargedNet);
+        Assert.Equal(29.74m, result.ChargedGross);
+    }
+
+    [Fact]
+    public async Task Upgrade_TwiceInOneCycle_CreditsWhatTheFirstOneWasWorth()
+    {
+        var pro = await SeedRegistered("pro", 9.99m, startedDaysAgo: 10.4);
+        var owner = new TestBillable("u1", "cst_1", "mdt_1");
+
+        var first = await _engine.UpgradeAsync(owner, "team", "team", [pro]);
+        var second = await _engine.UpgradeAsync(owner, "all", "all", [first.Subscription]);
+
+        // 24.99 x 29/30 = 24.157, today counting as used.
+        Assert.Equal(24.16m, second.CreditAppliedNet);
+        Assert.Equal(0.83m, second.ChargedNet);
+        Assert.Equal(0.99m, second.ChargedGross);
+    }
+
     // ── Cancel and resume ───────────────────────────────────────────────
 
     [Fact]

@@ -68,6 +68,7 @@ Everything here was offered and had no effect.
 
 ### Added
 
+- `SwapOptions.UnitPrice` (`Managed`): the price of the new plan, charged from the next cycle.
 - **`ChargeLookupFailed<TKey>` event and the option `ChargeLookupMaxAttempts` (default 24).** When a
   Managed cycle charge was interrupted and Mollie cannot be asked whether its payment exists that
   many passes in a row, the engine dispatches this event once per item, with the order item,

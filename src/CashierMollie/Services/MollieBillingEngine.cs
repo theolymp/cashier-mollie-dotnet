@@ -467,6 +467,8 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         string newPlan, SwapOptions? options = null, CancellationToken ct = default)
     {
         ProrationSupport.ThrowIfRequested(options?.Prorate == true);
+        if (options?.UnitPrice != null)
+            throw new NotSupportedException("MollieNative takes the price from IPlanPriceResolver; leave SwapOptions.UnitPrice unset.");
 
         string oldPlan = subscription.Plan;
 
