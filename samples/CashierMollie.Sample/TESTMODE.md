@@ -34,6 +34,12 @@ and make them due at once; `once` has no subscription.
 Pass both as user secrets or environment variables (`CashierMollie__ApiKey`,
 `CashierMollie__WebhookUrl`), never in `appsettings.json`.
 
+A key that was created with a public key for
+[request signing](https://docs.mollie.com/reference/request-signing) answers every unsigned call with
+401. Set the Ed25519 private key (PKCS#8 PEM, literal `\n` allowed) as the environment variable
+`CashierMollie__RequestSigningPrivateKey`; do not pass it on the command line. Without it, calls are
+sent unsigned.
+
 ## Commands
 
 ```bash

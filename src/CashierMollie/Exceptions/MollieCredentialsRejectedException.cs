@@ -6,7 +6,8 @@ namespace CashierMollie.Exceptions;
 /// </summary>
 public class MollieCredentialsRejectedException : CashierException
 {
-    private const string Text = "Mollie rejected the API key (CashierMollie:ApiKey). Nothing was charged.";
+    private const string Text = "Mollie rejected the call (401/403): wrong API key (CashierMollie:ApiKey), "
+        + "or a key that requires signed requests. Nothing was charged.";
 
     /// <summary>Creates the exception.</summary>
     public MollieCredentialsRejectedException() : base(Text) { }

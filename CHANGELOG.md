@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added (sample: request signing)
+- The sample signs its Mollie calls when `CashierMollie:RequestSigningPrivateKey` is set, and the
+  test-mode run explains a 401. The messages for a rejected key now also name unsigned requests.
+  The library itself does not sign.
+
 ### Fixed (rejected API key)
 
 - **A rejected API key (401/403) was booked as a refused payment.** The Managed engine consumed the

@@ -17,8 +17,10 @@ public static class SampleServices
             o.UseSqlite($"Data Source={Path.Combine(dataDirectory, "sample.db")}"));
 
         // Mollie.Api's own registration: CashierMollie never reads the key itself.
-        services.AddMollieApi(o => o.ApiKey = config["CashierMollie:ApiKey"]
-            ?? throw new InvalidOperationException("CashierMollie:ApiKey is not set."));
+        // Signed when CashierMollie:RequestSigningPrivateKey is set.
+        MollieRequestSigningHandler.AddMollieApi(services, o => o.ApiKey = config["CashierMollie:ApiKey"]
+            ?? throw new InvalidOperationException("CashierMollie:ApiKey is not set."),
+            config["CashierMollie:RequestSigningPrivateKey"]);
 
         // Registered before AddCashierMollie, which only adds its no-op dispatcher if none exists.
         services.AddScoped<ICashierEventDispatcher, LoggingEventDispatcher>();
