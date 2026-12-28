@@ -1,4 +1,3 @@
-#pragma warning disable CS0618 // Covers members that are obsolete but still shipped.
 using CashierMollie.Events;
 using CashierMollie.Models;
 
@@ -25,27 +24,6 @@ public class EventTests
     }
 
     [Fact]
-    public void OrderPaymentFailedDueToInvalidMandate_StoresProperties()
-    {
-        var payment = CreatePayment();
-        var sub = CreateSubscription();
-        var evt = new OrderPaymentFailedDueToInvalidMandate<string>(payment, sub, "user-1");
-
-        Assert.Same(payment, evt.Payment);
-        Assert.Same(sub, evt.Subscription);
-        Assert.Equal("user-1", evt.OwnerId);
-    }
-
-    [Fact]
-    public void OrderPaymentFailedDueToInvalidMandate_NullSubscription()
-    {
-        var payment = CreatePayment();
-        var evt = new OrderPaymentFailedDueToInvalidMandate<string>(payment, null, "user-1");
-
-        Assert.Null(evt.Subscription);
-    }
-
-    [Fact]
     public void FirstPaymentPaid_StoresProperties()
     {
         var payment = CreatePayment();
@@ -63,24 +41,6 @@ public class EventTests
 
         Assert.Same(payment, evt.Payment);
         Assert.Equal("user-1", evt.OwnerId);
-    }
-
-    [Fact]
-    public void MandateUpdated_StoresProperties()
-    {
-        var evt = new MandateUpdated<string>("mdt_old", "mdt_new", "user-1");
-
-        Assert.Equal("mdt_old", evt.OldMandateId);
-        Assert.Equal("mdt_new", evt.NewMandateId);
-        Assert.Equal("user-1", evt.OwnerId);
-    }
-
-    [Fact]
-    public void MandateUpdated_NullOldMandateId()
-    {
-        var evt = new MandateUpdated<string>(null, "mdt_new", "user-1");
-
-        Assert.Null(evt.OldMandateId);
     }
 
     [Fact]
@@ -133,44 +93,10 @@ public class EventTests
     }
 
     [Fact]
-    public void BalanceTurnedStale_StoresProperties()
-    {
-        var evt = new BalanceTurnedStale<string>(15.50m, "EUR", "user-1");
-
-        Assert.Equal(15.50m, evt.Balance);
-        Assert.Equal("EUR", evt.Currency);
-        Assert.Equal("user-1", evt.OwnerId);
-    }
-
-    [Fact]
     public void RefundInitiated_StoresProperties()
     {
         var payment = CreatePayment();
         var evt = new RefundInitiated<string>(payment, 9.99m, "EUR", "user-1");
-
-        Assert.Same(payment, evt.Payment);
-        Assert.Equal(9.99m, evt.Amount);
-        Assert.Equal("EUR", evt.Currency);
-        Assert.Equal("user-1", evt.OwnerId);
-    }
-
-    [Fact]
-    public void RefundProcessed_StoresProperties()
-    {
-        var payment = CreatePayment();
-        var evt = new RefundProcessed<string>(payment, 9.99m, "EUR", "user-1");
-
-        Assert.Same(payment, evt.Payment);
-        Assert.Equal(9.99m, evt.Amount);
-        Assert.Equal("EUR", evt.Currency);
-        Assert.Equal("user-1", evt.OwnerId);
-    }
-
-    [Fact]
-    public void RefundFailed_StoresProperties()
-    {
-        var payment = CreatePayment();
-        var evt = new RefundFailed<string>(payment, 9.99m, "EUR", "user-1");
 
         Assert.Same(payment, evt.Payment);
         Assert.Equal(9.99m, evt.Amount);
@@ -209,15 +135,6 @@ public class EventTests
     }
 
     [Fact]
-    public void OrderInvoiceAvailable_StoresProperties()
-    {
-        var evt = new OrderInvoiceAvailable<string>(42L, "user-1");
-
-        Assert.Equal(42L, evt.OrderId);
-        Assert.Equal("user-1", evt.OwnerId);
-    }
-
-    [Fact]
     public void Events_WithIntKey_WorkCorrectly()
     {
         var sub = new Subscription<int> { OwnerId = 1, Plan = "pro", Name = "default" };
@@ -225,7 +142,6 @@ public class EventTests
 
         var evt1 = new SubscriptionQuantityUpdated<int>(sub, 1, 3, 1);
         var evt2 = new FirstPaymentPaid<int>(payment, 1);
-        var evt3 = new MandateUpdated<int>("old", "new", 1);
         var evt4 = new CreditAdded<int>(10m, "EUR", null, 1);
         var evt5 = new RefundInitiated<int>(payment, 5m, "EUR", 1);
         var evt6 = new ChargebackReceived<int>(payment, 5m, "EUR", 1);
@@ -233,7 +149,6 @@ public class EventTests
 
         Assert.Equal(1, evt1.OwnerId);
         Assert.Equal(1, evt2.OwnerId);
-        Assert.Equal(1, evt3.OwnerId);
         Assert.Equal(1, evt4.OwnerId);
         Assert.Equal(1, evt5.OwnerId);
         Assert.Equal(1, evt6.OwnerId);

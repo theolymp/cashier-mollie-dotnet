@@ -96,14 +96,6 @@ public record SubscriptionQuantityUpdated<TKey>(Subscription<TKey> Subscription,
 
 // ── Payment events ──────────────────────────────────────────────────
 
-/// <summary>
-/// RESERVED — no service dispatches this event; registering a handler has no effect.
-/// Intended meaning: a payment fails due to an invalid or revoked mandate.
-/// </summary>
-[Obsolete("Never raised: no code path in CashierMollie dispatches this event, so a handler for it never runs. Handle OrderPaymentFailed<TKey> instead.")]
-public record OrderPaymentFailedDueToInvalidMandate<TKey>(Payment<TKey> Payment, Subscription<TKey>? Subscription, TKey OwnerId)
-    where TKey : IEquatable<TKey>;
-
 /// <summary>Dispatched when the first payment (mandate creation) succeeds.</summary>
 public record FirstPaymentPaid<TKey>(Payment<TKey> Payment, TKey OwnerId)
     where TKey : IEquatable<TKey>;
@@ -113,14 +105,6 @@ public record FirstPaymentFailed<TKey>(Payment<TKey> Payment, TKey OwnerId)
     where TKey : IEquatable<TKey>;
 
 // ── Mandate events ──────────────────────────────────────────────────
-
-/// <summary>
-/// RESERVED — no service dispatches this event; registering a handler has no effect.
-/// Intended meaning: a billable entity's mandate is updated to a new one.
-/// </summary>
-[Obsolete("Never raised: no code path in CashierMollie dispatches this event, so a handler for it never runs. Read the current mandate id from your billable entity instead.")]
-public record MandateUpdated<TKey>(string? OldMandateId, string NewMandateId, TKey OwnerId)
-    where TKey : IEquatable<TKey>;
 
 /// <summary>Dispatched when a billable entity's mandate is cleared (removed).</summary>
 public record MandateCleared<TKey>(string MandateId, TKey OwnerId)
@@ -142,34 +126,10 @@ public record CreditAdded<TKey>(decimal Amount, string Currency, string? Descrip
 public record CreditApplied<TKey>(decimal Amount, string Currency, TKey OwnerId)
     where TKey : IEquatable<TKey>;
 
-/// <summary>
-/// RESERVED — no service dispatches this event; registering a handler has no effect.
-/// Intended meaning: a billable entity's balance becomes stale (e.g. unused for too long).
-/// </summary>
-[Obsolete("Never raised: no code path in CashierMollie dispatches this event, so a handler for it never runs. Query ICreditService<TKey>.GetBalanceAsync on your own schedule instead.")]
-public record BalanceTurnedStale<TKey>(decimal Balance, string Currency, TKey OwnerId)
-    where TKey : IEquatable<TKey>;
-
 // ── Refund events ───────────────────────────────────────────────────
 
 /// <summary>Dispatched when a refund is initiated for a payment.</summary>
 public record RefundInitiated<TKey>(Payment<TKey> Payment, decimal Amount, string Currency, TKey OwnerId)
-    where TKey : IEquatable<TKey>;
-
-/// <summary>
-/// RESERVED — no service dispatches this event; registering a handler has no effect.
-/// Intended meaning: a refund has been successfully processed.
-/// </summary>
-[Obsolete("Never raised: no code path in CashierMollie dispatches this event, so a handler for it never runs. Use the result of IRefundService<TKey>.RefundAsync or handle RefundInitiated<TKey> instead; later status changes at Mollie are not reported.")]
-public record RefundProcessed<TKey>(Payment<TKey> Payment, decimal Amount, string Currency, TKey OwnerId)
-    where TKey : IEquatable<TKey>;
-
-/// <summary>
-/// RESERVED — no service dispatches this event; registering a handler has no effect.
-/// Intended meaning: a refund attempt has failed.
-/// </summary>
-[Obsolete("Never raised: no code path in CashierMollie dispatches this event, so a handler for it never runs. Handle the exception thrown by IRefundService<TKey>.RefundAsync instead; later status changes at Mollie are not reported.")]
-public record RefundFailed<TKey>(Payment<TKey> Payment, decimal Amount, string Currency, TKey OwnerId)
     where TKey : IEquatable<TKey>;
 
 // ── Chargeback events ───────────────────────────────────────────────
@@ -234,12 +194,4 @@ public record ChargeRecordingFailed<TKey>(long OrderItemId, long SubscriptionId,
 /// <param name="OwnerId">The billable owner.</param>
 public record ChargeLookupFailed<TKey>(long OrderItemId, long SubscriptionId, string MollieCustomerId,
     int Attempts, string Error, TKey OwnerId)
-    where TKey : IEquatable<TKey>;
-
-/// <summary>
-/// RESERVED — no service dispatches this event; registering a handler has no effect.
-/// Intended meaning: an invoice becomes available for an order.
-/// </summary>
-[Obsolete("Never raised: no code path in CashierMollie dispatches this event, so a handler for it never runs. Create the invoice in your own OrderPaymentPaid<TKey> handler instead.")]
-public record OrderInvoiceAvailable<TKey>(long OrderId, TKey OwnerId)
     where TKey : IEquatable<TKey>;

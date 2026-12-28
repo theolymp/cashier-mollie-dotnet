@@ -28,7 +28,6 @@ public class CashierServiceTests : IDisposable
         _eventDispatcher = Substitute.For<ICashierEventDispatcher>();
         var options = Options.Create(new CashierMollieOptions
         {
-            ApiKey = "test_xxx",
             Currency = "EUR",
             WebhookUrl = "/cashier/webhook",
             FirstPaymentRedirectUrl = "/billing/success",

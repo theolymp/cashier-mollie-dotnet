@@ -9,40 +9,6 @@ public class CashierMollieOptions
     /// <summary>The configuration section name in appsettings.json.</summary>
     public const string SectionName = "CashierMollie";
 
-    /// <summary>
-    /// NOT READ BY THIS LIBRARY — the Mollie client is authenticated by your own AddMollieApi()
-    /// call, not from here. A declared configuration slot rather than a dead one: consumers bind
-    /// this section and read the key themselves, and at least one uses it as the switch deciding
-    /// whether billing is wired at all, fed from a secret store in deployed environments. Do not
-    /// remove it from your configuration on the strength of this line — check your own wiring
-    /// first; rotating it may be the only rotation there is.
-    /// Intended meaning: the Mollie API key (live_xxx or test_xxx).
-    /// </summary>
-    public string ApiKey { get; set; } = string.Empty;
-
-    /// <summary>
-    /// NOT READ BY THIS LIBRARY — no request it sends carries a locale, so a value here changes
-    /// nothing in its behaviour. A consumer binding this section could still read it itself.
-    /// Intended meaning: locale for Mollie checkout pages (e.g. "de_DE", "en_US", "nl_NL").
-    /// </summary>
-    // Maintainers: if this is ever wired through to Mollie, change this default to string.Empty
-    // in the SAME commit and send nothing when it is empty. Today the field is never sent, so
-    // Mollie picks the locale itself; wiring it while this default stands would force German
-    // checkout pages on every consumer who never configured anything. The default is the fallback
-    // for the uninformed caller, not the desired state -- wiring without that change IS the
-    // regression. Not in the XML summary above on purpose: this is addressed to whoever edits the
-    // property, not to the consumers who read the shipped documentation.
-    [Obsolete("Never read: no request sent by CashierMollie carries a locale, so Mollie chooses the checkout language itself. Remove the CashierMollie:Locale setting.")]
-    public string Locale
-    {
-        get => _locale ?? "de_DE";
-        set => _locale = value;
-    }
-
-    private string? _locale;
-
-    internal bool IsLocaleSet => _locale is not null;
-
     /// <summary>Default currency in ISO 4217 format (e.g. "EUR", "USD", "GBP").</summary>
     public string Currency { get; set; } = "EUR";
 

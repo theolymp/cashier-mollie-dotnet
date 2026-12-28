@@ -38,7 +38,6 @@ public class ProrationNotSupportedTests : IDisposable
         var dispatcher = Substitute.For<ICashierEventDispatcher>();
         var options = new CashierMollieOptions
         {
-            ApiKey = "test_xxx",
             Currency = "EUR",
             WebhookUrl = "https://example.test/cashier/webhook",
             FirstPaymentRedirectUrl = "/billing/success",
