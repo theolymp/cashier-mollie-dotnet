@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed (Managed, existing mandate)
+
+- **A customer who already had a mandate was never charged.** Such a subscription starts `active`
+  with no local payment, and the Managed engine looked for the mandate only there, so it skipped the
+  due item on every run. It now asks Mollie for the customer's newest valid mandate. **After the
+  upgrade, items skipped this way are charged once**; the next cycle counts from that day.
+
 ### Fixed (SQLite)
 
 - **The Managed engine now runs on SQLite.** `ProcessDueItemsAsync` threw `InvalidOperationException`
