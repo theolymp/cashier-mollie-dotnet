@@ -15,7 +15,7 @@ namespace CashierMollie.Sample;
 /// what the step expects, records the result as evidence and takes the next step. The only
 /// human part is Mollie's own page that decides a test payment's outcome.
 /// </summary>
-internal static class TestModeRun
+internal static partial class TestModeRun
 {
     private const string Sub = "main";
 
@@ -27,6 +27,10 @@ internal static class TestModeRun
         ["downgrade"] = (3, "paid", "pro"),     // at period end; proves Mollie books the new amount
         ["earlyend"] = (2, "paid", "pro"),      // termination for good cause: unused days refunded
         ["pastdue"] = (2, "failed", "starter"), // lock on a failed cycle, unlock by paying it
+        ["lateswap"] = (2, "paid", "pro"),      // old-price payment arrives after the downgrade
+        ["managedswap"] = (1, "paid", "pro"),   // Managed: the swap's UnitPrice is what is charged
+        ["coupon"] = (2, "paid", "pro"),        // Managed: 100 % coupon, no payment, next cycle in full
+        ["once"] = (1, "paid", "pro"),          // one-off charge sent twice: one payment
     };
 
     private static readonly List<string> HumanActions = [];
@@ -57,13 +61,19 @@ internal static class TestModeRun
         string dataDirectory = config["TestMode:DataDirectory"] ?? "testmode-data";
         using var normal = Build(config, dataDirectory, cycleDays: null); // monthly, as configured
         using var shortCycle = Build(config, dataDirectory, int.Parse(config["TestMode:ShortCycleDays"] ?? "1", CultureInfo.InvariantCulture));
+        using var managed = Build(config, dataDirectory, cycleDays: null, BillingEngineType.Managed);
         await normal.EnsureDatabasesAsync();
-        ServiceProvider For(Customer c) => c.Scenario == "downgrade" ? shortCycle : normal;
+        ServiceProvider For(Customer c) => c.Scenario switch
+        {
+            "downgrade" => shortCycle,
+            "managedswap" or "coupon" => managed,
+            _ => normal,
+        };
 
         string command = args.Length > 0 ? args[0] : "help";
         try
         {
-            return await DispatchAsync(command, args, config, dataDirectory, normal, shortCycle, For);
+            return await DispatchAsync(command, args, config, dataDirectory, normal, For);
         }
         catch (Mollie.Api.Client.MollieApiException ex)
         {
@@ -73,7 +83,7 @@ internal static class TestModeRun
     }
 
     private static async Task<int> DispatchAsync(string command, string[] args, IConfiguration config, string dataDirectory,
-        ServiceProvider normal, ServiceProvider shortCycle, Func<Customer, ServiceProvider> For)
+        ServiceProvider normal, Func<Customer, ServiceProvider> For)
     {
         switch (command)
         {
@@ -90,7 +100,7 @@ internal static class TestModeRun
                         return 2;
                     }
 
-                    await StartAsync(name == "downgrade" ? shortCycle : normal, name, config);
+                    await StartAsync(For(new Customer { Scenario = name }), name, config);
                 }
 
                 await SyncAsync(normal, For);
@@ -130,7 +140,8 @@ internal static class TestModeRun
     }
 
     /// <summary>The services, monthly as configured, or with cycles of <paramref name="cycleDays"/> days.</summary>
-    private static ServiceProvider Build(IConfiguration config, string dataDirectory, int? cycleDays)
+    private static ServiceProvider Build(IConfiguration config, string dataDirectory, int? cycleDays,
+        BillingEngineType? engine = null)
     {
         var overrides = cycleDays is { } days
             ? new Dictionary<string, string?>
@@ -139,6 +150,8 @@ internal static class TestModeRun
                 ["CashierMollie:CycleDays"] = days.ToString(CultureInfo.InvariantCulture),
             }
             : [];
+        if (engine is { } type)
+            overrides["CashierMollie:BillingEngine"] = type.ToString();
         var effective = new ConfigurationBuilder()
             .AddConfiguration(config)
             .AddInMemoryCollection(overrides)
@@ -188,6 +201,12 @@ internal static class TestModeRun
         customer.MollieMandateId = mandate.Id;
         await db.SaveChangesAsync();
 
+        if (scenario is "managedswap" or "coupon" or "once")
+        {
+            await StartOwnAsync(sp, scenario, customer);
+            return;
+        }
+
         var result = await cashier.NewSubscription(customer, Sub, Scenarios[scenario].Plan).CreateAsync();
         customer.Scenario = scenario;
         await db.SaveChangesAsync();
@@ -198,6 +217,10 @@ internal static class TestModeRun
         string? mollieId = result.Subscription.MollieSubscriptionId;
         await CheckAsync(db, scenario, "registered at Mollie", true, mollieId is { Length: > 0 } && mollieId != "registering");
         Console.WriteLine($"[{scenario}] customer {customer.Id} ({customer.MollieCustomerId}), mandate {mandate.Id}, plan {Scenarios[scenario].Plan}");
+
+        // Downgrade while the first cycle is still open: its payment at the old price arrives afterwards.
+        if (scenario == "lateswap")
+            await cashier.SwapAsync(customer, Sub, "starter");
     }
 
     private static async Task SyncAsync(ServiceProvider any, Func<Customer, ServiceProvider> providerFor)
@@ -257,6 +280,12 @@ internal static class TestModeRun
         string s = c.Scenario!;
         if (c.Step >= Scenarios[s].Done)
             return;
+
+        if (s is "managedswap" or "coupon" or "once")
+        {
+            await AdvanceOwnAsync(sp, c);
+            return;
+        }
 
         var main = await cashier.GetSubscriptionAsync(c, Sub);
         if (main == null)
@@ -338,6 +367,19 @@ internal static class TestModeRun
                 await CheckAsync(db, s, "nothing left unrefunded", 0m, r.UnrefundedNet);
                 await CheckRefundsAtMollieAsync(mollie, billing, db, s, first, refundGross);
                 await CheckMollieSubscriptionAsync(mollie, db, s, "new subscription at Mollie", c, r.Subscription.MollieSubscriptionId, "active", starter.Gross);
+                c.Step = 2;
+                await db.SaveChangesAsync();
+                break;
+            }
+            case ("lateswap", 1):
+            {
+                var pro = await prices.ResolveAsync(c.Id, "pro");
+                var starter = await prices.ResolveAsync(c.Id, "starter");
+                await CheckAsync(db, s, "old-price payment: plan unchanged", "pro", main.Plan);
+                await CheckAsync(db, s, "next plan still pending", "starter", main.NextPlan ?? "");
+                await CheckAsync(db, s, "cycle value stays the old net", pro.Net, main.CycleValueNet ?? 0m);
+                await CheckAsync(db, s, "booked at the old net", pro.Net, first.AmountNet ?? 0m);
+                await CheckMollieSubscriptionAsync(mollie, db, s, "Mollie charges the new amount next", c, main.MollieSubscriptionId, "active", starter.Gross);
                 c.Step = 2;
                 await db.SaveChangesAsync();
                 break;
