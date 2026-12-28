@@ -555,6 +555,11 @@ CashierMollie supports two billing strategies via the `IBillingEngine<TKey>` str
 
 **Managed** -- runs its own billing cycle locally. Schedules `OrderItem` records with `ProcessAt` dates and creates on-demand recurring payments via Mollie mandates. Requires the `CashierBackgroundService` (registered automatically).
 
+A due item that is not billed is logged and counted: meter `CashierMollie`, counter
+`cashier.billing.skipped`, tag `reason`. It counts on every run, so a steady rate means something
+stays unbilled. `cancelled` also covers a grace period, which is expected; alert on `no_mandate`,
+`unpriced`, `no_customer`, `failed`, `lookup_failed` and `no_pending_item`.
+
 ```json
 {
   "CashierMollie": {

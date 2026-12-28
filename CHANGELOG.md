@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added (Managed, skipped billing is visible)
+
+- Meter `CashierMollie`, counter `cashier.billing.skipped`: counted on every run for each due order
+  item that was not billed, tagged `reason` (`past_due`, `cancelled`, `pending`, `no_customer`,
+  `no_mandate`, `unpriced`, `in_flight`, `lookup_failed`, `failed`), and for each active
+  subscription that has no pending item left (`no_pending_item`, with a new warning).
+
+### Fixed (Managed, one failing item)
+
+- **An event handler that threw while a charge failed stopped the whole run**, so later due
+  subscriptions were not billed, on every run. Each item is now processed on its own.
+
 ### Fixed (Managed, existing mandate)
 
 - **A customer who already had a mandate was never charged.** Such a subscription starts `active`

@@ -236,6 +236,52 @@ public sealed class FakeMollieFlowTests : IDisposable
     }
 
     [Fact]
+    public async Task ARepeatedWebhook_ActsOnce()
+    {
+        await PaidSubscription("pro");
+        var first = _mollie.Payments[0];
+
+        await Webhook(first.Id);
+        await Webhook(first.Id);
+
+        Assert.Single(_mollie.Subscriptions);
+        Assert.Single(await Payments());
+        Assert.Single(_events.OfType<SubscriptionCreated<string>>());
+    }
+
+    [Fact]
+    public async Task CycleWebhooksInTheWrongOrder_BookBothAndKeepTheNewerCycle()
+    {
+        await PaidSubscription("pro");
+        var atMollie = _mollie.Subscriptions.Single();
+        var older = _mollie.ChargeSubscription(atMollie.Id);
+        var newer = _mollie.ChargeSubscription(atMollie.Id);
+
+        await Webhook(newer.Id);
+        var after = (await Sub("main")).CycleStartedAt;
+        await Webhook(older.Id);
+
+        Assert.Equal(3, (await Payments()).Count(p => p.Status == "paid"));
+        var sub = await Sub("main");
+        Assert.True(sub.IsActive());
+        Assert.True(sub.CycleStartedAt >= after);
+    }
+
+    [Fact]
+    public async Task ARepeatedChargebackWebhook_ReportsItOnce()
+    {
+        await PaidSubscription("pro");
+        var cycle = _mollie.ChargeSubscription(_mollie.Subscriptions.Single().Id);
+        await Webhook(cycle.Id);
+        _mollie.ChargeBack(cycle.Id, 11.89m);
+
+        await Webhook(cycle.Id);
+        await Webhook(cycle.Id);
+
+        Assert.Single(_events.OfType<ChargebackReceived<string>>());
+    }
+
+    [Fact]
     // From an existing mandate the subscription is active at once; if its first debit fails it is
     // past_due like any default, and the event says nothing was ever paid.
     public async Task AFailedFirstDebit_IsPastDue_AndMarkedNeverPaid()

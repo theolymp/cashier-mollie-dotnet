@@ -59,6 +59,30 @@ public class WebhookServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task HandlePaymentAsync_MollieDoesNotAnswer_ThrowsAndTheRetryWorks()
+    {
+        _db.Payments.Add(new Payment<string>
+        {
+            OwnerId = "user-1",
+            MolliePaymentId = "tr_slow",
+            Status = "open",
+            Amount = 9.99m,
+        });
+        await _db.SaveChangesAsync();
+        var paid = MockPaymentResponse("tr_slow", "paid");
+        _mollieClient.GetPaymentAsync("tr_slow", Arg.Any<CancellationToken>())
+            .Returns(_ => throw new TaskCanceledException("timeout"), _ => Task.FromResult(paid));
+
+        // Thrown, so the middleware answers 500 and Mollie calls again.
+        await Assert.ThrowsAsync<TaskCanceledException>(() => _sut.HandlePaymentAsync("tr_slow"));
+        Assert.Equal("open", _db.Payments.Single().Status);
+
+        await _sut.HandlePaymentAsync("tr_slow");
+
+        Assert.Equal("paid", _db.Payments.Single().Status);
+    }
+
+    [Fact]
     public async Task HandlePaymentAsync_FailedPayment_SetsFailedAt()
     {
         var localPayment = new Payment<string>
