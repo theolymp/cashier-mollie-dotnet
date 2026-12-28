@@ -462,7 +462,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
             var list = await _mollieClient.GetMandateListAsync(customerId, ct);
             return list?.Items?.Where(m => m.Status == "valid").MaxBy(m => m.CreatedAt)?.Id;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException && !MollieCredentialsRejectedException.IsRejection(ex))
         {
             LogMandateLookupFailed(ex, itemId);
             return null;
@@ -500,7 +500,15 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
             {
                 await ProcessItemAsync(item, now, ct);
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
+            catch (Exception ex) when (!ct.IsCancellationRequested && MollieCredentialsRejectedException.IsRejection(ex))
+            {
+                // Every other item would fail the same way: stop the run, loudly.
+                LogCredentialsRejected(item.Id, ex);
+                CountSkip("credentials_rejected");
+                await DiscardPendingAsync(ct);
+                throw new MollieCredentialsRejectedException(ex);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && !MollieCredentialsRejectedException.IsRejection(ex))
             {
                 LogOrderItemProcessingFailed(item.Id, ex);
                 CountSkip("failed");
@@ -659,7 +667,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                         recovered = await _mollieClient.FindCustomerPaymentAsync(customerId, ChargeMetadataKey,
                             ChargeReference(item), item.ProcessAt!.Value.AddDays(-1), ct);
                     }
-                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    catch (Exception ex) when (!ct.IsCancellationRequested && !MollieCredentialsRejectedException.IsRejection(ex))
                     {
                         // Without an answer the item stays marked and uncharged: a second charge is
                         // worse than a late one, and the next pass asks again.
@@ -716,6 +724,13 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                                 _options.EffectiveWebhookUrl, chargeMetadata, ct);
                         }
                     }
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && MollieCredentialsRejectedException.IsRejection(ex))
+                {
+                    // Rejected before anything was charged: give the item back as it was.
+                    item.MolliePaymentStatus = null;
+                    await _db.SaveChangesAsync(ct);
+                    throw;
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested && IsRefusal(ex))
                 {
@@ -912,7 +927,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                     LogChargeRecordingFailedDispatchFailed(item.Id, dispatchEx);
                 }
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
+            catch (Exception ex) when (!ct.IsCancellationRequested && !MollieCredentialsRejectedException.IsRejection(ex))
             {
                 // Log and continue — don't let one failed item prevent processing of others.
                 // The unprocessed item will be retried on the next cycle.
@@ -1137,6 +1152,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     // still being processed, and that request may yet create the payment.
     internal static bool IsRefusal(Exception ex) => ex switch
     {
+        _ when MollieCredentialsRejectedException.IsRejection(ex) => false,
         Mollie.Api.Client.MollieApiException { Details.Status: >= 400 and < 500 and not 408 and not 409 and not 429 } => true,
         Testing.FakeMollieException { Status: >= 400 and < 500 and not 408 and not 409 and not 429 } => true,
         _ => false,
@@ -1361,6 +1377,10 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     [LoggerMessage(Level = LogLevel.Warning,
         Message = "Subscription {SubscriptionId} is active but has no pending order item: it will not be billed")]
     private partial void LogNoPendingItem(long subscriptionId);
+
+    [LoggerMessage(Level = LogLevel.Critical,
+        Message = "Mollie rejected the API key at order item {OrderItemId}: nothing was charged, the billing run stops")]
+    private partial void LogCredentialsRejected(long orderItemId, Exception ex);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to process order item {OrderItemId}")]
     private partial void LogOrderItemProcessingFailed(long orderItemId, Exception exception);

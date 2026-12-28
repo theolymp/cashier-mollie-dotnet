@@ -264,7 +264,7 @@ public class CashierService<TKey> : ICashierService<TKey> where TKey : IEquatabl
                 owner.MollieCustomerId, owner.MollieMandateId, ct);
             return mandate.Status == "valid";
         }
-        catch (Exception)
+        catch (Exception ex) when (!MollieCredentialsRejectedException.IsRejection(ex))
         {
             return false;
         }
