@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed (SQLite)
+
+- **The Managed engine now runs on SQLite.** `ProcessDueItemsAsync` threw `InvalidOperationException`
+  before charging anything: EF Core's SQLite provider cannot compare or order a `DateTimeOffset`.
+  The coupon lookup had the same limit. Other providers keep the due check in SQL.
+
 ### Changed (breaking)
 
 - **One-off charges are durably idempotent.** `NewCharge(owner, amount, idempotencyKey)` requires a

@@ -460,10 +460,16 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
         await ScheduleMissingFirstItemsAsync(now, ct);
 
         // Find all unprocessed OrderItems that are due
-        var dueItems = await _db.OrderItems
+        // EF Core's SQLite provider cannot compare a DateTimeOffset, so there the due check runs here.
+        bool sqlite = _db.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite";
+        var pending = _db.OrderItems
             .Include(i => i.Subscription)
-            .Where(i => i.ProcessAt != null && i.ProcessAt <= now && i.ProcessedAt == null)
-            .ToListAsync(ct);
+            .Where(i => i.ProcessAt != null && i.ProcessedAt == null);
+        if (!sqlite)
+            pending = pending.Where(i => i.ProcessAt <= now);
+        var dueItems = await pending.ToListAsync(ct);
+        if (sqlite)
+            dueItems.RemoveAll(i => i.ProcessAt > now);
 
         foreach (var item in dueItems)
         {
@@ -482,11 +488,12 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
             }
 
             // Look up the mandate from the most recent successful payment for this owner
-            var mandateId = await _db.Payments
+            // Newest first, decided here: SQLite cannot order by a DateTimeOffset.
+            var mandates = await _db.Payments
                 .Where(p => p.OwnerId!.Equals(item.OwnerId) && p.MollieMandateId != null)
-                .OrderByDescending(p => p.CreatedAt)
-                .Select(p => p.MollieMandateId)
-                .FirstOrDefaultAsync(ct);
+                .Select(p => new { p.CreatedAt, p.MollieMandateId })
+                .ToListAsync(ct);
+            var mandateId = mandates.MaxBy(p => p.CreatedAt)?.MollieMandateId;
 
             if (string.IsNullOrEmpty(mandateId))
             {
