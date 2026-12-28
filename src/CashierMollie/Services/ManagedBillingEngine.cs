@@ -1379,7 +1379,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     private partial void LogNoPendingItem(long subscriptionId);
 
     [LoggerMessage(Level = LogLevel.Critical,
-        Message = "Mollie rejected the API key at order item {OrderItemId}: nothing was charged, the billing run stops")]
+        Message = "Mollie rejected the API key (or an unsigned call) at order item {OrderItemId}: "
+            + "nothing was charged, the billing run stops")]
     private partial void LogCredentialsRejected(long orderItemId, Exception ex);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to process order item {OrderItemId}")]

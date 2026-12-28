@@ -41,4 +41,10 @@
     <ProjectReference Include="..\..\src\CashierMollie\CashierMollie.csproj" />
   </ItemGroup>
 
+  <!-- The sample is not referenced; its request signing is compiled in to be tested. -->
+  <ItemGroup>
+    <Compile Include="..\..\samples\CashierMollie.Sample\MollieRequestSigning.cs" Link="Sample\MollieRequestSigning.cs" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+  </ItemGroup>
+
 </Project>

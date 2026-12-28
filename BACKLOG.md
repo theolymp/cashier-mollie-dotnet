@@ -562,6 +562,14 @@ environment, and the webhook path released past the whitelist.
 
 ---
 
+### Request signing in the library (open, not built)
+
+Mollie answers unsigned calls with 401 for a key that was created with a public key
+([request signing](https://docs.mollie.com/reference/request-signing)). CashierMollie does not own the
+HTTP client, so the application signs; the sample shows how
+(`samples/CashierMollie.Sample/MollieRequestSigning.cs`). Open: whether the library should ship that
+handler. It would add an Ed25519 dependency, because .NET has none.
+
 ## Schema
 
 ### `HasPrecision`: set on all 13 decimal columns (closed 2026-11-07)

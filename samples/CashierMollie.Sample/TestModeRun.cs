@@ -75,6 +75,13 @@ internal static partial class TestModeRun
         {
             return await DispatchAsync(command, args, config, dataDirectory, normal, For);
         }
+        catch (Exception ex) when (ex is Mollie.Api.Client.MollieApiException { Details.Status: 401 }
+            or CashierMollie.Exceptions.MollieCredentialsRejectedException)
+        {
+            Console.Error.WriteLine($"Mollie refused: {ex.Message}");
+            Console.Error.WriteLine("Wrong key, or the call is not signed (see CashierMollie:RequestSigningPrivateKey in TESTMODE.md).");
+            return 3;
+        }
         catch (Mollie.Api.Client.MollieApiException ex)
         {
             Console.Error.WriteLine($"Mollie refused: {ex.Message}");
@@ -129,6 +136,18 @@ internal static partial class TestModeRun
         string key = config["CashierMollie:ApiKey"] ?? "";
         if (!key.StartsWith("test_", StringComparison.Ordinal))
             return "CashierMollie:ApiKey must be a Mollie TEST key (test_...). This run never uses a live key.";
+        if (config["CashierMollie:RequestSigningPrivateKey"] is { Length: > 0 } pem)
+        {
+            try
+            {
+                MollieRequestSigningHandler.ReadKey(pem);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return ex.Message;
+            }
+        }
+
         if (!Uri.TryCreate(config["CashierMollie:WebhookUrl"], UriKind.Absolute, out var hook)
             || hook.Scheme != Uri.UriSchemeHttps)
         {

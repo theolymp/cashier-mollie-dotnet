@@ -112,7 +112,8 @@ public sealed partial class CashierStartupDiagnostics : IHostedService
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     [LoggerMessage(Level = LogLevel.Critical,
-        Message = "Mollie rejected the API key (CashierMollie:ApiKey): no payment will work until it is replaced")]
+        Message = "Mollie rejected the API key (CashierMollie:ApiKey), or it requires signed requests: "
+            + "no payment will work until this is fixed")]
     private partial void LogApiKeyRejected(Exception ex);
 
     // Debug: "not found" is the good answer, and an unreachable Mollie shows up on the first real call.
