@@ -1,4 +1,5 @@
 using CashierMollie.Exceptions;
+using System.Diagnostics.Metrics;
 using System.Globalization;
 using CashierMollie.Data;
 using CashierMollie.Events;
@@ -489,20 +490,57 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
         if (sqlite)
             dueItems.RemoveAll(i => i.ProcessAt > now);
 
+        await CountActiveWithoutPendingItemAsync(ct);
+
         foreach (var item in dueItems)
         {
+            // One item never stops the others: an event handler that throws would otherwise
+            // leave every later due subscription unbilled, on every run.
+            try
+            {
+                await ProcessItemAsync(item, now, ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                LogOrderItemProcessingFailed(item.Id, ex);
+                CountSkip("failed");
+                await DiscardPendingAsync(ct);
+            }
+        }
+    }
+
+    /// <summary>An active subscription that nothing will ever charge again: reported, not repaired.</summary>
+    private async Task CountActiveWithoutPendingItemAsync(CancellationToken ct)
+    {
+        var forgotten = await _db.Subscriptions
+            .Where(s => s.Status == SubscriptionStatus.Active
+                     && s.EndsAt == null
+                     && !_db.OrderItems.Any(i => i.SubscriptionId == s.Id && i.ProcessedAt == null && i.ProcessAt != null))
+            .Select(s => s.Id)
+            .ToListAsync(ct);
+        foreach (var id in forgotten)
+        {
+            LogNoPendingItem(id);
+            CountSkip("no_pending_item");
+        }
+    }
+
+    private async Task ProcessItemAsync(OrderItem<TKey> item, DateTimeOffset now, CancellationToken ct)
+    {
             var subscription = item.Subscription;
             if (subscription == null || subscription.Status != SubscriptionStatus.Active)
             {
                 LogSkippedInactiveSubscription(item.Id);
-                continue;
+                CountSkip(subscription?.Status ?? "no_subscription");
+                return;
             }
 
             var customerId = subscription.MollieCustomerId;
             if (string.IsNullOrEmpty(customerId))
             {
                 LogSkippedNoCustomer(item.Id);
-                continue;
+                CountSkip("no_customer");
+                return;
             }
 
             // Look up the mandate from the most recent successful payment for this owner
@@ -518,7 +556,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
             if (string.IsNullOrEmpty(mandateId))
             {
                 LogSkippedNoMandate(item.Id);
-                continue;
+                CountSkip("no_mandate");
+                return;
             }
 
             // Set once Mollie has accepted the charge. A failure after that point is not a failed
@@ -546,7 +585,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 if (gross <= 0m)
                 {
                     LogSkippedNotPriced(item.Id);
-                    continue;
+                    CountSkip("unpriced");
+                    return;
                 }
 
                 // The unit price and the quantity go in separately: both shipped handlers multiply
@@ -603,7 +643,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 if (!await TryClaimAsync(item, ct))
                 {
                     LogItemClaimedElsewhere(item.Id);
-                    continue;
+                    return;
                 }
 
                 var chargeMetadata = new Dictionary<string, string>(metadata ?? new Dictionary<string, string>())
@@ -625,7 +665,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                         // worse than a late one, and the next pass asks again.
                         LogInterruptedChargeUnresolved(item.Id, ex);
                         await CountFailedLookupAsync(item, customerId, ex, ct);
-                        continue;
+                        CountSkip("lookup_failed");
+                        return;
                     }
 
                     if (recovered is not null)
@@ -687,7 +728,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                     }
 
                     await RecordRefusedChargeAsync(item, subscription, net, now, ct);
-                    continue;
+                    return;
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested && IsInFlight(ex))
                 {
@@ -695,7 +736,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                     // that claimed the item after this one loaded it. That request records the
                     // charge; this one is not a failure and reports none.
                     LogChargeInFlight(item.Id);
-                    continue;
+                    CountSkip("in_flight");
+                    return;
                 }
 
                 chargedPaymentId = molliePayment?.Id;
@@ -805,7 +847,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 if (!await SaveChargeAsync(item, subscription, payment is null ? [nextItem, order] : [nextItem, payment, order], ApplyCycle, ct))
                 {
                     LogChargeRecordedElsewhere(item.Id);
-                    continue;
+                    return;
                 }
                 recorded = true;
 
@@ -853,7 +895,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                     // A later step failed (order number, an OrderProcessed handler); the charge
                     // itself is stored.
                     LogStepAfterChargeFailed(item.Id, chargedPaymentId, ex);
-                    continue;
+                    return;
                 }
 
                 // Not stored: the item stays due. The next pass within Mollie's hour gets this
@@ -891,8 +933,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                         },
                         subscription,
                         item.OwnerId), ct);
+                CountSkip("failed");
             }
-        }
     }
 
     /// <summary>
@@ -1304,6 +1346,21 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Skipping order item {OrderItemId}: no valid mandate found")]
     private partial void LogSkippedNoMandate(long orderItemId);
+
+    /// <summary>
+    /// <c>cashier.billing.skipped</c> on the meter <c>CashierMollie</c>: one count per run for every
+    /// due item that was not billed, and for every active subscription with nothing left to bill,
+    /// tagged with the <c>reason</c>.
+    /// </summary>
+    private static readonly Counter<long> SkippedCounter =
+        new Meter("CashierMollie").CreateCounter<long>("cashier.billing.skipped");
+
+    private static void CountSkip(string reason) =>
+        SkippedCounter.Add(1, new KeyValuePair<string, object?>("reason", reason));
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Subscription {SubscriptionId} is active but has no pending order item: it will not be billed")]
+    private partial void LogNoPendingItem(long subscriptionId);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to process order item {OrderItemId}")]
     private partial void LogOrderItemProcessingFailed(long orderItemId, Exception exception);
