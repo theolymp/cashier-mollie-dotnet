@@ -219,17 +219,27 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         }
         else if (molliePayment.Status == "paid" && subscription != null && isCyclePayment && statusChanged)
         {
-            // A new cycle Mollie charged on its own. A downgrade sent earlier takes effect here:
-            // this is the first charge at the new price. The cycle starts on the day it was due
+            // A new cycle Mollie charged on its own. The cycle starts on the day it was due
             // (Mollie creates the charge on its date), not on the day a late SEPA debit arrived.
             // Only a due date after the previous cycle start and not in the future is believed.
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            subscription.CycleStartedAt = DueDate(molliePayment.CreatedAt) is { } due
-                && due <= now && (subscription.CycleStartedAt is not { } previous || due > previous)
-                ? due
-                : now;
-            subscription.CycleValueNet = localPayment.AmountNet;
-            if (subscription.NextPlan != null)
+            DateTimeOffset? due = DueDate(molliePayment.CreatedAt);
+            // A late report of an older cycle says nothing about the running one.
+            if (!(due?.UtcDateTime.Date < subscription.CycleStartedAt?.UtcDateTime.Date))
+            {
+                subscription.CycleStartedAt = due is { } day && day <= now
+                    && (subscription.CycleStartedAt is not { } previous || day > previous)
+                    ? day
+                    : now;
+                subscription.CycleValueNet = localPayment.AmountNet;
+            }
+
+            // A downgrade sent earlier takes effect at the first charge at the new price. A charge
+            // still at the old amount can arrive after the swap (a slow SEPA debit) and changes
+            // nothing.
+            if (subscription.NextPlan != null
+                && (!subscription.PriceNet.HasValue
+                    || localPayment.Amount == NativeSubscriptions.GrossPerCycle(subscription)))
             {
                 subscription.Plan = subscription.NextPlan;
                 subscription.NextPlan = null;
@@ -413,11 +423,17 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         }
 
         decimal charged = decimal.Parse(molliePayment.Amount.Value, CultureInfo.InvariantCulture);
+        decimal? net = subscription.PriceNet;
         if (subscription.PriceNet.HasValue)
         {
             decimal expected = NativeSubscriptions.GrossPerCycle(subscription);
             if (charged != expected)
+            {
                 LogCycleAmountMismatch(subscription.Id, charged, expected);
+                // Another amount than the stored price, as after a swap: book what was charged.
+                net = Math.Round(charged / (1m + (subscription.TaxRatePercent ?? 0m) / 100m), 2,
+                    MidpointRounding.AwayFromZero);
+            }
         }
 
         var payment = new Payment<TKey>
@@ -429,7 +445,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             Status = "open",
             Amount = charged,
             Currency = molliePayment.Amount.Currency,
-            AmountNet = subscription.PriceNet,
+            AmountNet = net,
             TaxRatePercent = subscription.TaxRatePercent,
             MollieMandateId = molliePayment.MandateId,
         };
@@ -502,6 +518,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
     private static DateTimeOffset? DueDate(DateTime? createdAt) => createdAt switch
     {
         null => null,
+        { Ticks: 0 } => null,
         { Kind: DateTimeKind.Local } d => new DateTimeOffset(d.ToUniversalTime(), TimeSpan.Zero),
         { } d => new DateTimeOffset(DateTime.SpecifyKind(d, DateTimeKind.Utc), TimeSpan.Zero),
     };

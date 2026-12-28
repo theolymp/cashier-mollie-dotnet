@@ -41,6 +41,7 @@ Everything here was offered and had no effect.
 
 ### Fixed
 
+- `MollieNative`: a cycle payment at the old price that arrives after a plan swap no longer switches the plan early or books the new net; a late payment of an older cycle no longer restarts the running one.
 - **A throwing `SubscriptionCreated` handler no longer makes a create throw after the subscription
   is saved.** This applies to the MollieNative trial with a mandate (already registered at Mollie by
   then), MollieNative mandate-only, and Managed with a mandate. A caller that retried such a create
