@@ -16,8 +16,8 @@ public record SwapOptions
 
     /// <summary>
     /// <c>Managed</c> only: the price per unit of the new plan, charged from the next cycle on. It
-    /// replaces the price of the pending order item. Without it the next cycle is charged at the
-    /// price of the old plan. <c>MollieNative</c> takes prices from
+    /// replaces the price of the pending order item. A swap to another plan without it throws,
+    /// also when both plans cost the same. <c>MollieNative</c> takes prices from
     /// <see cref="Interfaces.IPlanPriceResolver{TKey}"/> and throws when this is set.
     /// </summary>
     public decimal? UnitPrice { get; init; }

@@ -126,6 +126,16 @@ public class CouponAppliedToChargeTests : IDisposable
     }
 
     [Fact]
+    public async Task SwapToAnotherPlan_WithoutAUnitPrice_IsRefused_AndChangesNothing()
+    {
+        var sub = await SeedBillableSubscriptionAsync();
+
+        await Assert.ThrowsAsync<CashierException>(() => _managed.SwapPlanAsync(sub, "team"));
+
+        Assert.Null(sub.NextPlan);
+    }
+
+    [Fact]
     public async Task SwapWithAUnitPrice_WithoutAPendingItem_IsRefused()
     {
         var sub = await SeedBillableSubscriptionAsync();

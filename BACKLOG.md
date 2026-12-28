@@ -128,7 +128,7 @@ engine the swap takes effect on the next cycle, and the next order item copies t
 unit price.
 
 **2026-12-28 (unreleased):** `SwapOptions.UnitPrice` gives the `Managed` swap its price. A swap
-without it still keeps the old amount; throwing there would break the published API.
+to another plan without it throws `CashierException` (breaking behaviour, same beta).
 
 ### Quantity management is not seat-based billing (the one exception closed 2026-11-09)
 
