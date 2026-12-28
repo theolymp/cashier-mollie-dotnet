@@ -1031,12 +1031,13 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     private partial void LogChargeRetried(long orderItemId, Exception ex);
 
     // 429 is "try again later", not a verdict on the payment.
+    // 408 leaves open whether the request arrived.
     // 409 is not a verdict: Mollie answers it while a request with the same Idempotency-Key is
     // still being processed, and that request may yet create the payment.
-    private static bool IsRefusal(Exception ex) => ex switch
+    internal static bool IsRefusal(Exception ex) => ex switch
     {
-        Mollie.Api.Client.MollieApiException { Details.Status: >= 400 and < 500 and not 409 and not 429 } => true,
-        Testing.FakeMollieException { Status: >= 400 and < 500 and not 409 and not 429 } => true,
+        Mollie.Api.Client.MollieApiException { Details.Status: >= 400 and < 500 and not 408 and not 409 and not 429 } => true,
+        Testing.FakeMollieException { Status: >= 400 and < 500 and not 408 and not 409 and not 429 } => true,
         _ => false,
     };
 

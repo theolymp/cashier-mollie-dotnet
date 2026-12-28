@@ -313,7 +313,7 @@ public class EndToEndTests : IDisposable
 
         // Step 1: Create charge via ChargeBuilder
         var chargeBuilder = new ChargeBuilder<string>(
-            _db, _mollieClient, _eventDispatcher, _options.Value, owner, 25.00m);
+            _db, _mollieClient, _eventDispatcher, _options.Value, owner, 25.00m, "setup-fee");
         var chargeResult = await chargeBuilder
             .WithDescription("One-time setup fee")
             .CreateAsync();

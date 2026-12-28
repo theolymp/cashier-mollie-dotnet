@@ -159,7 +159,7 @@ public class MetadataReachesMollieTests : IDisposable
             .Returns(charged);
         var owner = new TestBillable("u1", "cst_test", "mdt_test");
         var builder = new ChargeBuilder<string>(_db, mollie, Substitute.For<ICashierEventDispatcher>(),
-            new CashierMollieOptions { Currency = "EUR" }, owner, 10m);
+            new CashierMollieOptions { Currency = "EUR" }, owner, 10m, "one-off");
 
         await builder.WithDescription("one-off").WithMetadata(
             new Dictionary<string, string> { ["invoice"] = "2026-1" }).CreateAsync();

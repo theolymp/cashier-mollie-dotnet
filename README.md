@@ -87,8 +87,8 @@ CashierMollie provides a fluent, expressive API for managing [Mollie](https://ww
 - **Chargeback detection** -- automatic tracking and events for chargebacks
 - **Invoices** -- not built. Create them in your `OrderPaymentPaid<TKey>` handler.
 - **Webhook handling** -- opt-in middleware for automatic processing of Mollie payment notifications
-- **Event system** -- 24 domain events via pluggable `ICashierEventDispatcher`
-- **EF Core integration** -- 8 entities across 8 tables with a single `ModelBuilder` extension
+- **Event system** -- 25 domain events via pluggable `ICashierEventDispatcher`
+- **EF Core integration** -- 9 entities across 9 tables with a single `ModelBuilder` extension
 - **Generic owner key** -- supports `string`, `int`, `Guid`, or any `IEquatable<TKey>` type for your user model
 - **Dependency injection** -- first-class ASP.NET Core DI support with a single `AddCashierMollie<TKey>()` call
 
@@ -244,9 +244,9 @@ public class AppDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
-        // Adds all 8 CashierMollie tables: cashier_subscriptions, cashier_order_items,
+        // Adds all 9 CashierMollie tables: cashier_subscriptions, cashier_order_items,
         // cashier_payments, cashier_orders, cashier_credits, cashier_refunds,
-        // cashier_redeemed_coupons, cashier_outbox_events
+        // cashier_redeemed_coupons, cashier_charges, cashier_outbox_events
         modelBuilder.ApplyCashierMollie<string>();
     }
 }
@@ -662,18 +662,36 @@ decimal applied = await creditService.ApplyCreditAsync(user, 10.00m, "EUR");
 Create single payments using the fluent `IChargeBuilder`:
 
 ```csharp
-var result = await _cashier.NewCharge(user, 49.99m)
+var result = await _cashier.NewCharge(user, 49.99m, idempotencyKey: $"addon-{orderId}")
     .WithDescription("Premium add-on")
-    .WithIdempotencyKey($"addon-{orderId}")
     .CreateAsync();
 
 if (result.RequiresAction)
     return Redirect(result.CheckoutUrl!);
 ```
 
-- **Safe to retry with a key.** `WithIdempotencyKey` sends your key to Mollie, bound to payer, amount
-  and currency. Calling `CreateAsync` again with the same key within an hour returns the charge
-  already recorded; Mollie charges once. Without a key, or after that hour, each call is a new charge.
+The key is **required**: your identifier for this intended charge, up to 255 characters, unique per
+owner. It is stored in `cashier_charges` before Mollie is called. It appears in logs, exception
+messages and `ChargeUnresolved<TKey>`, so use no personal data in it. The amount can have two
+decimal places at most.
+
+- **Same key, same content: one charge,** however much later you repeat. You get the charge already
+  recorded back. After a crash or a lost answer the library first looks for the payment at Mollie
+  (metadata `cashier_charge`) and records it.
+- **Same key, other amount, currency, description or metadata:** `ChargeConflictException`.
+- **`ChargeUnresolvedException`** means you do not know yet whether the customer was charged. Repeat
+  later **with the same key**; a new key charges again. A request Mollie does not show is sent again
+  only 5 minutes after it was last sent. If Mollie cannot be asked at all, nothing is sent and
+  `ChargeUnresolved<TKey>` is raised once.
+- **Mollie refusing the request** (4xx, except 408, 409 and 429) frees the key: nothing was charged.
+- `RequiresAction` is true only with a `CheckoutUrl`. A repeat of a finished checkout has neither;
+  read `Payment.Status`.
+- A charge that failed or expired stays under its key. Use a new key to charge again.
+- **Call it outside a database transaction** (`InvalidOperationException` otherwise): the stored
+  intent must survive a rollback. `CreateAsync` saves your context, including other pending changes.
+- **A new customer:** save `user.MollieCustomerId` after the call. A repeat takes the customer from
+  the stored charge.
+- The webhook records a charge whose record was lost, without a repeat from you.
 - **A throwing handler does not undo the call.** `OrderCreated` and, for a charge Mollie reports
   paid or failed at once, `OrderPaymentPaid`/`OrderPaymentFailed` go through the event outbox: the
   handler's exception is logged, the event is dispatched again later, and `CreateAsync` returns the
@@ -887,6 +905,7 @@ the webhook found no local row for it.
 | `OrderProcessed<TKey>` | Dispatched when the `Managed` engine has billed an order item and written the order header for it. Carries the order id. Never dispatched before 0.5.0, because nothing created an order header outside one-off charges. |
 | `ChargeRecordingFailed<TKey>` | `Managed` engine: Mollie accepted a charge for an order item, but storing it locally failed. Carries the order item, subscription, Mollie payment id, amount and currency. The item stays due and no `OrderPaymentFailed` is dispatched; alert an operator and reconcile against Mollie. |
 | `ChargeLookupFailed<TKey>` | `Managed` engine: a cycle charge was interrupted and Mollie could not be asked whether its payment exists, `ChargeLookupMaxAttempts` passes in a row (default 24). Carries the order item, subscription, Mollie customer id, the number of attempts and the last error. Dispatched once per item; the item stays due and uncharged while the answer is missing, and later passes keep asking. Check the customer's payments at Mollie for metadata `cashier_order_item`. |
+| `ChargeUnresolved<TKey>` | A one-off charge has an unknown outcome and Mollie could not be asked, a payment does not fit its stored charge, or a charge got a second payment. Carries your key, the Mollie customer id, the `cashier_charge` reference, amount and the reason. Check the Mollie dashboard before charging again. |
 
 ### Handling events
 
@@ -1013,7 +1032,25 @@ make a second subscription; the event is retried. With the outbox off the except
 
 ## Database Schema
 
-CashierMollie creates eight tables via the `ApplyCashierMollie<TKey>()` model builder extension:
+CashierMollie creates nine tables via the `ApplyCashierMollie<TKey>()` model builder extension:
+
+### Upgrading from 0.6.0-beta.10: one-off charges need a key and a table
+
+`NewCharge(owner, amount)` is now `NewCharge(owner, amount, idempotencyKey)` and
+`WithIdempotencyKey` is gone. One `dotnet ef migrations add` picks up the new table
+`cashier_charges`; no existing table or row changes. Apply it before you deploy: without it
+`NewCharge` fails before Mollie is called.
+
+| `cashier_charges` column | Type | Description |
+|---|---|---|
+| `Id`, `OwnerId` | `bigint`, your key type | Primary key, owner |
+| `IdempotencyKey`, `KeyHash` | `varchar(255)`, `varchar(64)` | Your key; unique per owner on the hash |
+| `Fingerprint` | `varchar(64)` | Hash of amount, currency, description and metadata |
+| `Reference` | `varchar(32)`, unique | The payment's metadata `cashier_charge` |
+| `MollieCustomerId`, `MollieMandateId`, `MolliePaymentId` | `varchar(255)` | Mandate null for a checkout; payment null until recorded |
+| `Amount`, `Currency` | `decimal(18,4)`, `varchar(3)` | The amount |
+| `AttemptedAt`, `UnresolvedSince` | `datetimeoffset` | Last request; set while Mollie could not be asked |
+| `CreatedAt`, `UpdatedAt`, `RowVersion` | | Bookkeeping and concurrency |
 
 ### Upgrading to 0.6.0: new columns, and MollieNative starts charging
 
@@ -1248,7 +1285,7 @@ public interface ICashierService<TKey> where TKey : IEquatable<TKey>
     Task UpdateMollieCustomerAsync(IBillable<TKey> owner, ...);
 
     // One-off charges
-    IChargeBuilder<TKey> NewCharge(IBillable<TKey> owner, decimal amount);
+    IChargeBuilder<TKey> NewCharge(IBillable<TKey> owner, decimal amount, string idempotencyKey);
 
     // Payment method & mandate
     Task<PaymentMethodUpdateResult> UpdatePaymentMethodAsync(IBillable<TKey> owner, ...);

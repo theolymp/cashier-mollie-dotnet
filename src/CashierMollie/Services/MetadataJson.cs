@@ -17,13 +17,14 @@ internal static class MetadataJson
     /// Refuses consumer metadata that carries a key the library writes itself. The Managed engine
     /// finds an interrupted cycle charge at Mollie by <c>cashier_order_item</c>; a payment of the
     /// consumer's with that key could be recorded as the cycle charge, so the item would never be billed.
+    /// One-off charges are found by <c>cashier_charge</c> the same way.
     /// </summary>
     internal static void RejectReservedKeys(IReadOnlyDictionary<string, string>? metadata)
     {
-        if (metadata is not null && metadata.ContainsKey(ManagedBillingEngine<int>.ChargeMetadataKey))
+        foreach (var reserved in (string[])[ManagedBillingEngine<int>.ChargeMetadataKey, ChargeRecords.MetadataKey])
         {
-            throw new ArgumentException(
-                $"Metadata key '{ManagedBillingEngine<int>.ChargeMetadataKey}' is reserved for the library.", nameof(metadata));
+            if (metadata is not null && metadata.ContainsKey(reserved))
+                throw new ArgumentException($"Metadata key '{reserved}' is reserved for the library.", nameof(metadata));
         }
     }
 
