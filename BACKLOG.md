@@ -395,7 +395,9 @@ Found by the security review of Managed dunning; none of it was introduced there
   required and stored in `cashier_charges` before Mollie is called, unique per owner; a late repeat
   looks the payment up at Mollie (`cashier_charge`) before anything is sent. Residual: a process
   that hangs between saving and sending for more than five minutes, beyond Mollie's hour, while a
-  repeat runs, can still charge twice; both payments are recorded and `ChargeUnresolved` is raised. An own
+  repeat runs, can still charge twice; both payments are recorded and `ChargeUnresolved` is raised. Also open (older): a
+  charge Mollie reports `paid` at once gets no `PaidAt` (`ChargeRecords.RecordAsync`), because the
+  webhook then sees no status change. An own
   `IMollieClientService` cannot send the Idempotency-Key (`MollieIdempotency` is internal).
 - **Mandate per owner, not per subscription — checked 2026-11-26, intended, no change:** a Mollie
   mandate belongs to the customer, and the library keeps one customer per owner
