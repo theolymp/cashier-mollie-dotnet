@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using CashierMollie.Data;
 using CashierMollie.Events;
 using CashierMollie.Exceptions;
@@ -39,10 +40,10 @@ public sealed class ChargeIdempotencyTests : IDisposable
     public void Dispose() => _database.Dispose();
 
     private IChargeBuilder<string> Charge(IMollieClientService? mollie = null, string key = "order-1",
-        decimal amount = 9.99m, CashierDbContext<string>? db = null, TestBillable? owner = null) =>
+        decimal amount = 9.99m, CashierDbContext<string>? db = null, TestBillable? owner = null, ILogger<CashierService<string>>? logger = null) =>
         new CashierService<string>(db ?? _database.NewContext(), Substitute.For<IBillingEngine<string>>(),
                 mollie ?? _mollie, _dispatcher, Microsoft.Extensions.Options.Options.Create(_options),
-                NullLogger<CashierService<string>>.Instance, _clock)
+                logger ?? (ILogger<CashierService<string>>)NullLogger<CashierService<string>>.Instance, _clock)
             .NewCharge(owner ?? _owner, amount, key);
 
     /// <summary>The Idempotency-Key the Mollie client would send now.</summary>
@@ -343,6 +344,34 @@ public sealed class ChargeIdempotencyTests : IDisposable
         var payment = check.Payments.Single();
         Assert.Equal(status == "paid" ? _clock.Now : null, payment.PaidAt);
         Assert.Equal(status == "failed" ? _clock.Now : null, payment.FailedAt);
+    }
+
+    [Fact]
+    public async Task ALostAnswer_IsLoggedWithWhatToDo()
+    {
+        Creates(() => Task.FromException<PaymentResponse>(new TimeoutException()));
+        var logger = new RecordingLogger();
+
+        await Assert.ThrowsAsync<ChargeUnresolvedException>(() => Charge(logger: logger).CreateAsync());
+
+        using var check = _database.NewContext();
+        var error = Assert.Single(logger.Errors);
+        Assert.Contains(check.Charges.Single().Reference, error, StringComparison.Ordinal);
+        Assert.Contains("repeat with the same key", error, StringComparison.Ordinal);
+    }
+
+    private sealed class RecordingLogger : ILogger<CashierService<string>>
+    {
+        public List<string> Errors { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Error)
+                Errors.Add(formatter(state, exception));
+        }
     }
 
     private CashierDbContext<string> With(IInterceptor interceptor)

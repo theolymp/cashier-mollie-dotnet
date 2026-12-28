@@ -859,6 +859,24 @@ public class BillingWebhookController : ControllerBase
 > skip the extra API call. See [Security](#security) for the failure mode in full, and rate-limit
 > this endpoint in production.
 
+### When a charge stays unclear
+
+Each case logs an **Error** that names the charge and what to do. Alert on these, the default event
+dispatcher does nothing.
+
+- **"no answer from Mollie"** (with `ChargeUnresolvedException`): repeat with the same key.
+- **"Mollie could not be asked"** (exception, `ChargeUnresolved<TKey>` once): repeat once Mollie
+  answers, or search the dashboard for the `cashier_charge` value.
+- **"two payments"** (`ChargeUnresolved<TKey>`): check both in the dashboard, refund one if both are
+  paid.
+- **"does not fit the stored charge"** (`ChargeUnresolved<TKey>`): compare with `cashier_charges`,
+  refund the payment if it is not owed.
+- **"a one-off charge that is not stored"**: check for a restored or wrong database.
+
+Never use a new key to get past an unclear charge. A charge you do not repeat stays without
+`MolliePaymentId` until Mollie's webhook records it:
+`SELECT * FROM cashier_charges WHERE MolliePaymentId IS NULL` lists the open ones.
+
 ## Events
 
 CashierMollie dispatches domain events throughout the subscription and payment lifecycle via `ICashierEventDispatcher`.
@@ -1041,6 +1059,17 @@ CashierMollie creates nine tables via the `ApplyCashierMollie<TKey>()` model bui
 `WithIdempotencyKey` is gone. One `dotnet ef migrations add` picks up the new table
 `cashier_charges`; no existing table or row changes. Apply it before you deploy: without it
 `NewCharge` fails before Mollie is called.
+
+In your code:
+
+- Pass a key that is stable for one intended charge (an order or invoice id), not a fresh GUID.
+- Catch `ChargeUnresolvedException` (repeat later with the same key) and `ChargeConflictException`.
+- Call `NewCharge` outside a database transaction.
+- A payment Mollie reports `paid` or `failed` at once now has `PaidAt` or `FailedAt`.
+
+**Going back:** roll back the package and your code, and **leave the table**. Older versions ignore
+it. Reverting the migration drops the stored keys, so a later repeat could charge again. Repeat or
+check every charge without `MolliePaymentId` first; the old version protects a repeat for one hour only.
 
 | `cashier_charges` column | Type | Description |
 |---|---|---|
