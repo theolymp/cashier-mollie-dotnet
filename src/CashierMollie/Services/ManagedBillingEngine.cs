@@ -583,7 +583,9 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                         LogInterruptedChargeFound(item.Id, recovered.Id);
                 }
 
-                PaymentResponse molliePayment;
+                // A cycle discounted to nothing has no payment: Mollie takes no amount of 0. The
+                // cycle counts as delivered. Null from here on means exactly that.
+                PaymentResponse? molliePayment;
                 if (recovered is not null)
                 {
                     molliePayment = recovered;
@@ -596,6 +598,10 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                         LogRecoveredAmountDiffers(item.Id, recovered.Id, held, net);
                         net = held;
                     }
+                }
+                else if (net <= 0m)
+                {
+                    molliePayment = null;
                 }
                 else
                 try
@@ -643,12 +649,12 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                     continue;
                 }
 
-                chargedPaymentId = molliePayment.Id;
+                chargedPaymentId = molliePayment?.Id;
                 chargedAmount = net;
 
                 // Mark the item as processed
-                item.MolliePaymentId = molliePayment.Id;
-                item.MolliePaymentStatus = molliePayment.Status;
+                item.MolliePaymentId = molliePayment?.Id;
+                item.MolliePaymentStatus = molliePayment?.Status;
                 item.ProcessedAt = now;
 
                 // What was actually subtracted, so the charged amount is explainable from the row
@@ -691,7 +697,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 // debit returned, a card declined) makes the subscription past_due and the amount
                 // payable through PayOutstandingAsync, as on MollieNative. Without the row the
                 // webhook ignored every Managed charge. Tax is 0 for the same reason as on the order.
-                var payment = new Payment<TKey>
+                Payment<TKey>? payment = molliePayment is null ? null : new Payment<TKey>
                 {
                     OwnerId = item.OwnerId,
                     SubscriptionId = subscription.Id,
@@ -703,7 +709,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                     AmountNet = net,
                     TaxRatePercent = 0m,
                 };
-                _db.Payments.Add(payment);
+                if (payment is not null)
+                    _db.Payments.Add(payment);
 
                 // The order header for what was just billed. Until now the library's only
                 // `new Order<TKey>` was in ChargeBuilder, so the Managed engine created order
@@ -737,8 +744,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                     Total = net,
                     TotalDue = net,
                     CreditUsed = 0m,
-                    MolliePaymentId = molliePayment.Id,
-                    MolliePaymentStatus = molliePayment.Status,
+                    MolliePaymentId = molliePayment?.Id,
+                    MolliePaymentStatus = molliePayment?.Status,
                     ProcessedAt = now,
                 };
                 _db.Orders.Add(order);
@@ -746,7 +753,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 // order has no Id until it is inserted.
                 item.Order = order;
 
-                if (!await SaveChargeAsync(item, subscription, [nextItem, payment, order], ApplyCycle, ct))
+                if (!await SaveChargeAsync(item, subscription, payment is null ? [nextItem, order] : [nextItem, payment, order], ApplyCycle, ct))
                 {
                     LogChargeRecordedElsewhere(item.Id);
                     continue;
@@ -777,7 +784,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 // Through the outbox: a throwing handler is retried later instead of losing its
                 // event. The payment event first, as the webhook will not report this status again.
                 var outbox = new OutboxService<TKey>(_db, _eventDispatcher, _options.Outbox, _logger, _time);
-                await PaymentEvents.RecordIfFinalAsync(outbox, payment, subscription, ct);
+                if (payment is not null)
+                    await PaymentEvents.RecordIfFinalAsync(outbox, payment, subscription, ct);
                 await outbox.RecordAsync(new OrderProcessed<TKey>(order.Id, item.OwnerId), $"OrderProcessed:{order.Id}", ct);
                 await outbox.DispatchRecordedAsync(ct, afterCharge: true);
             }

@@ -241,18 +241,11 @@ additive) keeps what was given at creation, and the reconciled item inherits it
 (`StrandedSubscriptionTests.TheMetadataGivenAtCheckoutReachesTheScheduledItem`). Rows created before
 stay without. `MollieNative` still sends metadata with the first payment only.
 
-### A cycle discounted to zero is undecided, and deliberately left alone
+### A cycle discounted to zero is delivered without a payment
 
-`gross > 0` with a coupon taking the whole amount is **not** the unpriced case and was not touched.
-Today it still sends `0.00` to Mollie, pinned by `ADiscountLargerThanTheChargeNeverProducesANegativeAmount`.
-
-The two defensible answers differ in who loses: treat the cycle as **fulfilled** (no payment, item
-consumed, coupon cycle spent, next item scheduled -- the customer had their free month), or treat
-it as **not chargeable** and wait. The second stalls the subscription forever on a 100% coupon,
-because the item is never consumed. Narrowing the guard to `gross` rather than `net` was the
-deliberate choice *not* to answer this as a side effect of a scheduling repair -- it would have
-redefined coupon semantics silently, and the existing test would have been edited to match, which
-is how that kind of change hides.
+**Closed 2026-12-28 (unreleased), decided by root's acceptance criteria:** `Managed` sends nothing to
+Mollie, spends the coupon cycle and schedules the next item. `MollieNative` applies no coupon to any
+charge.
 
 Not covered: a run against Mollie's test mode. The request object is verified here; that the field
 survives the wire is not, and the credential for that lives in the secret store rather than

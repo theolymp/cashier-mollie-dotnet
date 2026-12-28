@@ -589,6 +589,9 @@ reduces every recurring charge until its cycles are used up.
 > | Redemption recorded | yes | yes |
 > | Recurring charge reduced | **yes**, by the handler's discount, until `Times` cycles are spent | **no** -- this engine makes no recurring charge at all, and logs a warning saying so |
 >
+> A cycle discounted to 0 is delivered without a payment (`Managed`): no call to Mollie, an order
+> over 0, one coupon cycle spent, and the next cycle is charged as usual.
+>
 > A discount never produces a negative charge, and a cycle is consumed **only after the discounted
 > payment succeeded** -- otherwise a failed charge would silently spend one of the customer's
 > cycles.
