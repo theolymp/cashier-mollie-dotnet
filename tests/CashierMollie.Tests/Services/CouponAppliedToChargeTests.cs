@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using CashierMollie.Data;
 using CashierMollie.Events;
 using CashierMollie.Interfaces;
@@ -215,7 +216,7 @@ public class CouponAppliedToChargeTests : IDisposable
     }
 
     [Fact]
-    public async Task ADiscountLargerThanTheChargeNeverProducesANegativeAmount()
+    public async Task AFreeCycleSendsNoPayment_AndTheNextOneIsChargedInFull()
     {
         _repo.FindByCodeAsync("FLAT100", Arg.Any<CancellationToken>()).Returns(new Coupon
         {
@@ -227,7 +228,18 @@ public class CouponAppliedToChargeTests : IDisposable
 
         await _managed.ProcessDueItemsAsync();
 
-        await AssertChargedAsync(0m);
+        await _mollie.DidNotReceiveWithAnyArgs().CreateRecurringPaymentAsync(
+            default!, default!, default, default!, default!, default!, default!, default);
+        var free = await _db.OrderItems.SingleAsync(i => i.ProcessedAt != null);
+        Assert.Null(free.MolliePaymentId);
+        Assert.Equal(0m, (await _db.Orders.SingleAsync()).Total);
+
+        var next = await _db.OrderItems.SingleAsync(i => i.ProcessedAt == null);
+        next.ProcessAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        await _db.SaveChangesAsync();
+        await _managed.ProcessDueItemsAsync();
+
+        await AssertChargedAsync(free.UnitPrice * free.Quantity);
     }
 
     [Fact]
