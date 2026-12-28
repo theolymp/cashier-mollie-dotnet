@@ -194,6 +194,15 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             localPayment.PaidAt = null;
         }
 
+        // The order header of this payment follows it: a one-off charge's order was written when the
+        // payment was still open.
+        if (statusChanged && await _db.Orders.FirstOrDefaultAsync(o => o.MolliePaymentId == molliePaymentId, ct) is { } order)
+        {
+            order.MolliePaymentStatus = localPayment.Status;
+            if (molliePayment.Status == "paid")
+                order.ProcessedAt ??= _time.GetUtcNow();
+        }
+
         // Load related subscription if exists
         Subscription<TKey>? subscription = null;
         if (localPayment.SubscriptionId.HasValue)

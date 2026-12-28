@@ -58,6 +58,26 @@ public class WebhookServiceTests : IDisposable
         Assert.NotNull(updated.PaidAt);
     }
 
+    [Theory]
+    [InlineData("paid", true)]
+    [InlineData("failed", false)]
+    public async Task HandlePaymentAsync_OrderOfThePayment_FollowsItsStatus(string status, bool processed)
+    {
+        _db.Payments.Add(new Payment<string> { OwnerId = "user-1", MolliePaymentId = "tr_o", Status = "open", Amount = 3m });
+        _db.Orders.Add(new Order<string> { OwnerId = "user-1", MolliePaymentId = "tr_o", Currency = "EUR", Total = 3m });
+        await _db.SaveChangesAsync();
+        var response = MockPaymentResponse("tr_o", status);
+        _mollieClient.GetPaymentAsync("tr_o", Arg.Any<CancellationToken>()).Returns(response);
+
+        await _sut.HandlePaymentAsync("tr_o");
+        DateTimeOffset? first = _db.Orders.Single().ProcessedAt;
+        await _sut.HandlePaymentAsync("tr_o");
+
+        Assert.Equal(status, _db.Orders.Single().MolliePaymentStatus);
+        Assert.Equal(processed, first.HasValue);
+        Assert.Equal(first, _db.Orders.Single().ProcessedAt);
+    }
+
     [Fact]
     public async Task HandlePaymentAsync_MollieDoesNotAnswer_ThrowsAndTheRetryWorks()
     {
