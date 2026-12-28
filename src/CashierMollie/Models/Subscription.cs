@@ -62,6 +62,12 @@ public class Subscription<TKey> : IHasTimestamps, IHasConcurrencyToken where TKe
     public int? Quantity { get; set; }
 
     /// <summary>
+    /// <c>Managed</c> only: the metadata given at creation, as the JSON Mollie stores. A first
+    /// order item scheduled after a checkout takes it from here.
+    /// </summary>
+    public string? Metadata { get; set; }
+
+    /// <summary>
     /// Net price per cycle that Mollie charges from the next payment on, as resolved by
     /// <see cref="Interfaces.IPlanPriceResolver{TKey}"/>. Null for subscriptions created before
     /// 0.6.0 or without a price (mandate-only); the MollieNative engine registers nothing at

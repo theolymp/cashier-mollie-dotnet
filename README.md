@@ -1057,8 +1057,9 @@ CashierMollie creates nine tables via the `ApplyCashierMollie<TKey>()` model bui
 
 `NewCharge(owner, amount)` is now `NewCharge(owner, amount, idempotencyKey)` and
 `WithIdempotencyKey` is gone. One `dotnet ef migrations add` picks up the new table
-`cashier_charges`; no existing table or row changes. Apply it before you deploy: without it
-`NewCharge` fails before Mollie is called.
+`cashier_charges` and the nullable column `cashier_subscriptions.Metadata` (JSON; lets a `Managed`
+subscription created through checkout keep its metadata); no existing row changes. Apply it before
+you deploy: without it every subscription query and `NewCharge` fail.
 
 In your code:
 

@@ -98,6 +98,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
 
         var subscription = new Subscription<TKey>
         {
+            Metadata = MetadataJson.Serialise(options.Metadata),
             OwnerId = owner.Id,
             Name = name,
             Plan = plan,
@@ -405,6 +406,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 Description = $"{subscription.Plan} subscription",
                 Currency = _options.Currency,
                 UnitPrice = 0m,
+                Metadata = subscription.Metadata,
                 // One, never Subscription.Quantity -- and that is the fix, not a shortcut.
                 //
                 // Until 0.5.0 this line read the seat count off the subscription, which made this

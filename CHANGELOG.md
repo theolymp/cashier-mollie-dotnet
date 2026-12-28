@@ -20,6 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - Every unclear one-off charge is logged as an Error that says what to do, also a lost answer and
   a second payment, which were silent without an event handler. Upgrade and rollback: see
   "Database Schema" in the README.
+- `Managed`: metadata of a subscription created through checkout now reaches its cycle charges. New
+  nullable column `cashier_subscriptions.Metadata` (**migration required**). Subscriptions already
+  waiting for their checkout have none.
 - A `408` from Mollie no longer counts as a refusal, for one-off and `Managed` charges: the outcome
   is unknown.
 

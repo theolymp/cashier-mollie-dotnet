@@ -236,10 +236,10 @@ instead of being sent to Mollie as `0.00`. Before, Mollie rejected it, the catch
 *failed payment* for something that was never a payment. The reconciliation pass creates such items
 deliberately, so the guard is part of this change and not an extra.
 
-**Still open, metadata half:** a subscription created through checkout has no metadata carrier.
-`SubscriptionOptions.Metadata` reaches the first payment and is not stored anywhere, so the
-reconciled item has nothing to inherit. Fixing it means a column on the subscription -- the same
-migration decision as the others, so it is Robin's.
+**Metadata half closed 2026-12-28 (unreleased):** `cashier_subscriptions.Metadata` (nullable,
+additive) keeps what was given at creation, and the reconciled item inherits it
+(`StrandedSubscriptionTests.TheMetadataGivenAtCheckoutReachesTheScheduledItem`). Rows created before
+stay without. `MollieNative` still sends metadata with the first payment only.
 
 ### A cycle discounted to zero is undecided, and deliberately left alone
 
