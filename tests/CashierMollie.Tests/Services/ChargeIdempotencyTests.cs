@@ -276,6 +276,75 @@ public sealed class ChargeIdempotencyTests : IDisposable
         }
     }
 
+    /// <summary>Holds the caller up right after its first save.</summary>
+    private sealed class HeldUp(Func<Task> meanwhile) : SaveChangesInterceptor
+    {
+        private bool _done;
+
+        public override async ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!_done)
+            {
+                _done = true;
+                await meanwhile();
+            }
+
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task AProcessHeldUpBeforeSending_SendsNothing_AfterARepeatTookOver()
+    {
+        Creates(() => Task.FromResult(Payment("tr_8")));
+        Finds(null);
+        var held = new HeldUp(async () =>
+        {
+            _clock.Now = _clock.Now.AddMinutes(10);
+            await Charge().CreateAsync();
+        });
+
+        await Assert.ThrowsAsync<ChargeUnresolvedException>(() => Charge(db: With(held)).CreateAsync());
+
+        Assert.Equal(1, Sent());
+    }
+
+    [Fact]
+    public async Task ARepeatHeldUpAfterItsClaim_SendsNothing()
+    {
+        Creates(() => Task.FromException<PaymentResponse>(new TimeoutException()));
+        await Assert.ThrowsAsync<ChargeUnresolvedException>(() => Charge().CreateAsync());
+        Finds(null);
+        _clock.Now = _clock.Now.AddHours(2);
+        var held = new HeldUp(() =>
+        {
+            _clock.Now = _clock.Now.AddMinutes(2);
+            return Task.CompletedTask;
+        });
+
+        await Assert.ThrowsAsync<ChargeUnresolvedException>(() => Charge(db: With(held)).CreateAsync());
+
+        Assert.Equal(1, Sent()); // only the lost one
+    }
+
+    [Theory]
+    [InlineData("paid")]
+    [InlineData("failed")]
+    public async Task AFinalStatusAtOnce_IsStamped(string status)
+    {
+        var response = Payment("tr_9");
+        response.Status = status;
+        Creates(() => Task.FromResult(response));
+
+        await Charge().CreateAsync();
+
+        using var check = _database.NewContext();
+        var payment = check.Payments.Single();
+        Assert.Equal(status == "paid" ? _clock.Now : null, payment.PaidAt);
+        Assert.Equal(status == "failed" ? _clock.Now : null, payment.FailedAt);
+    }
+
     private CashierDbContext<string> With(IInterceptor interceptor)
     {
         using var db = _database.NewContext();

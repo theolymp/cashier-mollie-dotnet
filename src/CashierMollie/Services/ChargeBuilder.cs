@@ -36,6 +36,13 @@ public partial class ChargeBuilder<TKey> : IChargeBuilder<TKey> where TKey : IEq
     /// </summary>
     internal static readonly TimeSpan ResendAfter = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// A request is sent this long after its claim (<c>AttemptedAt</c>) at most. A process held up
+    /// for longer gives up, so it cannot send after a repeat took the charge over. Well below
+    /// <see cref="ResendAfter"/>, which leaves room for clocks that differ between instances.
+    /// </summary>
+    internal static readonly TimeSpan SendWithin = TimeSpan.FromMinutes(1);
+
     /// <summary>The longest key accepted.</summary>
     private const int MaxKeyLength = 255;
 
@@ -240,6 +247,9 @@ public partial class ChargeBuilder<TKey> : IChargeBuilder<TKey> where TKey : IEq
             [ChargeRecords.MetadataKey] = charge.Reference,
         };
         Mollie.Api.Models.Payment.Response.PaymentResponse payment;
+        // Last thing before the call: whoever was held up since the claim must not send.
+        if (_time.GetUtcNow() - charge.AttemptedAt >= SendWithin)
+            throw StillRunning();
         try
         {
             using var keyScope = MollieIdempotency.Use("cashier-charge-" + charge.Reference);
@@ -278,7 +288,8 @@ public partial class ChargeBuilder<TKey> : IChargeBuilder<TKey> where TKey : IEq
     private async Task<ChargeResult<TKey>> RecordAsync(Charge<TKey> charge, string molliePaymentId, string status,
         string? checkoutUrl)
     {
-        var (payment, order, outbox) = await ChargeRecords.RecordAsync(_db, charge, molliePaymentId, status, Outbox);
+        var (payment, order, outbox) = await ChargeRecords.RecordAsync(_db, charge, molliePaymentId, status,
+            _time.GetUtcNow(), Outbox);
         var result = new ChargeResult<TKey>(payment, order, checkoutUrl, checkoutUrl is not null);
 
         // Through the outbox: the customer is charged now, so a throwing handler must not make

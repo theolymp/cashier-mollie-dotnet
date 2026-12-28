@@ -393,11 +393,11 @@ Found by the security review of Managed dunning; none of it was introduced there
   `MolliePaymentId` gets the winner's charge back (PostgreSQL test, sabotage red). Review (Sonnet):
   High and both Mediums fixed; with the outbox off a handler's exception is now only logged. Closed 2026-12-28 (unreleased): the key is
   required and stored in `cashier_charges` before Mollie is called, unique per owner; a late repeat
-  looks the payment up at Mollie (`cashier_charge`) before anything is sent. Residual: a process
-  that hangs between saving and sending for more than five minutes, beyond Mollie's hour, while a
-  repeat runs, can still charge twice; both payments are recorded and `ChargeUnresolved` is raised. Also open (older): a
-  charge Mollie reports `paid` at once gets no `PaidAt` (`ChargeRecords.RecordAsync`), because the
-  webhook then sees no status change. An own
+  looks the payment up at Mollie (`cashier_charge`) before anything is sent. Residual (2026-12-28): a
+  request is sent at most one minute after its claim, both processes send the same
+  Idempotency-Key, and Mollie keeps it for one hour. What is left is a process frozen between
+  that check and the wire for over an hour: both payments are then recorded and
+  `ChargeUnresolved` asks a human. An own
   `IMollieClientService` cannot send the Idempotency-Key (`MollieIdempotency` is internal).
 - **Mandate per owner, not per subscription — checked 2026-11-26, intended, no change:** a Mollie
   mandate belongs to the customer, and the library keeps one customer per owner

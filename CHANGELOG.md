@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   `ChargeUnresolved<TKey>`. `cashier_charge` is a reserved metadata key. Not inside a database
   transaction. Before, a repeat after Mollie's hour, or without a key, charged again. Amounts with
   more than two decimal places are refused, and `RequiresAction` is true only with a `CheckoutUrl`.
+- A one-off charge Mollie reports `paid` or `failed` at once now gets `PaidAt` or `FailedAt`.
 - A `408` from Mollie no longer counts as a refusal, for one-off and `Managed` charges: the outcome
   is unknown.
 

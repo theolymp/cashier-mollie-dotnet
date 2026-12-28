@@ -23,11 +23,12 @@ internal static class ChargeRecords
     /// <param name="charge">The stored charge.</param>
     /// <param name="molliePaymentId">The payment Mollie made for it.</param>
     /// <param name="status">Its status; <c>open</c> leaves the status and its events to the caller.</param>
+    /// <param name="now">Stamped as <c>PaidAt</c> or <c>FailedAt</c> with a final status.</param>
     /// <param name="newOutbox">The outbox the events are recorded in.</param>
     /// <param name="attempts">How often to read again after another writer got in between.</param>
     public static async Task<(Payment<TKey> Payment, Order<TKey> Order, OutboxService<TKey> Outbox)> RecordAsync<TKey>(
         CashierDbContext<TKey> db, Charge<TKey> charge, string molliePaymentId, string status,
-        Func<OutboxService<TKey>> newOutbox, int attempts = 3)
+        DateTimeOffset now, Func<OutboxService<TKey>> newOutbox, int attempts = 3)
         where TKey : IEquatable<TKey>
     {
         for (var attempt = 1; ; attempt++)
@@ -85,6 +86,10 @@ internal static class ChargeRecords
                 if (payment.Status == "open" && status != "open")
                 {
                     payment.Status = status;
+                    if (status == "paid")
+                        payment.PaidAt = now;
+                    else if (NativeSubscriptions.IsFailedStatus(status))
+                        payment.FailedAt = now;
                     await PaymentEvents.RecordIfFinalAsync(outbox, payment, null, CancellationToken.None);
                 }
 
