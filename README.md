@@ -1111,7 +1111,7 @@ unchanged. One `dotnet ef migrations add` against your context picks up:
 
 | Table | New columns |
 |---|---|
-| `cashier_subscriptions` | `PriceNet`, `TaxRatePercent` (`decimal(18,4)` null), `Description` (`varchar(255)` null), `CycleValueNet` (`decimal(18,4)` null), `ReplacedBySubscriptionId` (`bigint` null), `CycleAnchorDay` (`int` null, from 0.6.0-beta.4), `PastDueSince` (`datetimeoffset` null), `DunningRemindersSent` (`int`, default 0) (both unreleased, after 0.6.0-beta.6) |
+| `cashier_subscriptions` | `PriceNet`, `TaxRatePercent` (`decimal(18,4)` null), `Description` (`varchar(255)` null), `CycleValueNet` (`decimal(18,4)` null), `ReplacedBySubscriptionId` (`bigint` null), `CycleAnchorDay` (`int` null, from 0.6.0-beta.4), `PastDueSince` (`datetimeoffset` null), `DunningRemindersSent` (`int`, default 0) (both since 0.6.0-beta.7) |
 | `cashier_payments` | `AmountNet`, `TaxRatePercent` (`decimal(18,4)` null), `CreditNet` (`decimal(18,4)`, default 0), `SettlesPaymentId` (`bigint` null, indexed) |
 | `cashier_order_items` | `RowVersion` (`bigint` on PostgreSQL, default 0; since 0.6.0-beta.9). The Managed engine claims an item through it before charging, so several instances can run the billing pass; without the column the pass fails |
 
