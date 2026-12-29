@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.6.0-beta.11] - 2026-12-29
+
 ### Fixed (order header)
 - A webhook now sets `Order.MolliePaymentStatus` and, when paid, `Order.ProcessedAt` on the order of
   that payment. Before, the order of a one-off charge never left the state it was created in.
