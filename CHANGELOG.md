@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.6.0-beta.12] - 2026-12-30
+
 ### Fixed
 - A first payment that Mollie reports as `failed`, `canceled` or `expired` now ends the pending
   subscription (`Cancelled`, `EndsAt` = now). Before, it stayed `Pending` for good. Rows that are
