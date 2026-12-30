@@ -121,6 +121,22 @@ public class CashierWebhookMiddlewareTests
     }
 
     [Fact]
+    public async Task InvokeAsync_PostToWebhookPath_CashierException_Returns500()
+    {
+        var middleware = new CashierWebhookMiddleware(_ => Task.CompletedTask, _options);
+        var context = CreateHttpContext("POST", WebhookPath, "tr_business");
+
+        _webhookService
+            .HandlePaymentAsync("tr_business", Arg.Any<CancellationToken>())
+            .ThrowsAsync(new CashierMollie.Exceptions.CashierException("Simulated"));
+
+        await middleware.InvokeAsync(context);
+
+        // 200 would tell Mollie the payment is processed: no retry, and nothing in the log
+        Assert.Equal(500, context.Response.StatusCode);
+    }
+
+    [Fact]
     public async Task InvokeAsync_GetToWebhookPath_CallsNextMiddleware()
     {
         var nextCalled = false;

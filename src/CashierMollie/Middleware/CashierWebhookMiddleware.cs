@@ -45,16 +45,11 @@ public partial class CashierWebhookMiddleware
                 await webhookService.HandlePaymentAsync(paymentId, context.RequestAborted);
                 context.Response.StatusCode = 200;
             }
-            catch (CashierMollie.Exceptions.CashierException)
-            {
-                // Business logic error — don't retry
-                context.Response.StatusCode = 200;
-            }
             catch (Exception ex)
             {
                 if (logger != null)
                     LogWebhookError(logger, paymentId, ex);
-                // Infrastructure error — let Mollie retry
+                // Any failure, a CashierException too: the payment is not processed, so let Mollie retry
                 context.Response.StatusCode = 500;
             }
 
