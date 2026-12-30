@@ -256,12 +256,16 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         }
 
         // A first payment that fails while the subscription is still pending is not a debt: the
-        // subscription never started. Its net is cleared so it is never counted as outstanding.
-        if (subscription?.Status == SubscriptionStatus.Pending && NativeSubscriptions.IsFailedStatus(molliePayment.Status)
-            && localPayment.AmountNet != null)
+        // subscription never started. Its net is cleared so it is never counted as outstanding,
+        // and the subscription ends here. These Mollie statuses are final, so nothing else would
+        // ever end it, and a consumer that refuses a second checkout while one is pending would
+        // refuse this plan for good.
+        if (subscription?.Status == SubscriptionStatus.Pending && NativeSubscriptions.IsFailedStatus(molliePayment.Status))
         {
             localPayment.AmountNet = null;
             localPayment.TaxRatePercent = null;
+            subscription.Status = SubscriptionStatus.Cancelled;
+            subscription.EndsAt = DateTimeOffset.UtcNow;
         }
 
         // The events of this status change are stored in the same save as the change. A repeat of

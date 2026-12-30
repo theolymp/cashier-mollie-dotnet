@@ -4,6 +4,7 @@ using CashierMollie.Interfaces;
 using CashierMollie.Models;
 using CashierMollie.Services;
 using CashierMollie.Tests.TestHelpers;
+using Microsoft.EntityFrameworkCore;
 using Mollie.Api.Models.Payment.Response;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -326,6 +327,44 @@ public class WebhookServiceTests : IDisposable
 
         await _eventDispatcher.Received(1).DispatchAsync(
             Arg.Any<FirstPaymentFailed<string>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("failed")]
+    [InlineData("canceled")]
+    [InlineData("expired")]
+    public async Task HandlePaymentAsync_FirstPaymentNotPaid_EndsThePendingSubscription(string status)
+    {
+        var sub = new Subscription<string>
+        {
+            OwnerId = "user-1",
+            Name = "default",
+            Plan = "pro",
+            Status = SubscriptionStatus.Pending,
+        };
+        _db.Subscriptions.Add(sub);
+        await _db.SaveChangesAsync();
+        _db.Payments.Add(new Payment<string>
+        {
+            OwnerId = "user-1",
+            MolliePaymentId = "tr_abandoned",
+            Status = "open",
+            Amount = 11.90m,
+            AmountNet = 10m,
+            TaxRatePercent = 19m,
+            SubscriptionId = sub.Id,
+        });
+        await _db.SaveChangesAsync();
+        _mollieClient.GetPaymentAsync("tr_abandoned", Arg.Any<CancellationToken>())
+            .Returns(MockPaymentResponse("tr_abandoned", status));
+
+        await _sut.HandlePaymentAsync("tr_abandoned");
+
+        _db.ChangeTracker.Clear();
+        var stored = await _db.Subscriptions.SingleAsync();
+        Assert.Equal(SubscriptionStatus.Cancelled, stored.Status);
+        Assert.True(stored.IsEnded());
+        Assert.Null((await _db.Payments.SingleAsync()).AmountNet);
     }
 
     [Fact]

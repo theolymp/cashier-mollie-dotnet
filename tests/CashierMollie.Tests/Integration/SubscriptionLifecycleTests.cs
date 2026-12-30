@@ -238,9 +238,9 @@ public class SubscriptionLifecycleTests : IDisposable
         var webhookService = new WebhookService<string>(_db, _mollieClient, _eventDispatcher, Microsoft.Extensions.Options.Options.Create(new CashierMollieOptions()), NullLogger<WebhookService<string>>.Instance);
         await webhookService.HandlePaymentAsync("tr_fp_fail");
 
-        // Subscription should still be pending
+        // Never activated: a failed first payment is final, so the pending subscription ends
         var sub = await _db.Subscriptions.FindAsync(result.Subscription.Id);
-        Assert.Equal(SubscriptionStatus.Pending, sub!.Status);
+        Assert.Equal(SubscriptionStatus.Cancelled, sub!.Status);
     }
 
     public void Dispose() => _db.Dispose();

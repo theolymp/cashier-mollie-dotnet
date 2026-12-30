@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+- A first payment that Mollie reports as `failed`, `canceled` or `expired` now ends the pending
+  subscription (`Cancelled`, `EndsAt` = now). Before, it stayed `Pending` for good. Rows that are
+  already stuck are not changed, because Mollie sends no further webhook for them.
+- The webhook answers 500, not 200, when processing throws a `CashierException`, and logs it, so
+  that Mollie retries.
+
 ## [0.6.0-beta.11] - 2026-12-29
 
 ### Fixed (order header)
