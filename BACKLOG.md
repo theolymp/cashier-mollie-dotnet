@@ -603,6 +603,19 @@ on SQLite.
 
 ## CI and supply chain
 
+### CI run time (measured 2026-12-30, 20 green runs)
+
+Median 151 s from push to done, 2 s of it queueing. Longest steps: service containers 36 s, build
+20 s, test 18 s, .NET setup 15 s, build-path check 12 s. Already short; nothing below is planned
+work, and no check may be dropped or weakened for speed. Savings are estimates, not measured:
+
+- Run both database translation slices in one step, keeping the passed/skipped assertions: about
+  15-20 s per run, small effort.
+- NuGet cache in `setup-dotnet`: under 5 s (restore is 5 s). Never share a cache between protected
+  and unprotected refs.
+- Skip the build job for docs-only changes: about 150 s per such run. The secret scan must still
+  run, and a skipped job must not leave a required check missing. Medium effort.
+
 ### SBOM and license check: built, and the license verdict is advisory
 
 Vulnerability scanning exists and **gates**: a step in the build job runs `dotnet list package
