@@ -46,10 +46,10 @@ public class RefundServiceTests : IDisposable
 
         _mollieClient.CreateRefundAsync(
             Arg.Any<string>(), Arg.Any<decimal>(), Arg.Any<string>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(CreateMockRefundResponse("re_test", "pending"));
 
-        var refund = await _service.RefundAsync(payment, 10.00m);
+        var refund = await _service.RefundAsync(payment, Guid.NewGuid().ToString(), 10.00m);
 
         Assert.Equal("re_test", refund.MollieRefundId);
         Assert.Equal("pending", refund.Status);
@@ -69,10 +69,10 @@ public class RefundServiceTests : IDisposable
 
         _mollieClient.CreateRefundAsync(
             Arg.Any<string>(), Arg.Any<decimal>(), Arg.Any<string>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(CreateMockRefundResponse("re_partial", "pending"));
 
-        var refund = await _service.RefundAsync(payment, 5.00m, "partial refund");
+        var refund = await _service.RefundAsync(payment, Guid.NewGuid().ToString(), 5.00m, "partial refund");
 
         Assert.Equal("re_partial", refund.MollieRefundId);
         Assert.Equal(5.00m, refund.Amount);
@@ -92,10 +92,10 @@ public class RefundServiceTests : IDisposable
 
         _mollieClient.CreateRefundAsync(
             Arg.Any<string>(), Arg.Any<decimal>(), Arg.Any<string>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(CreateMockRefundResponse("re_null", "pending"));
 
-        var refund = await _service.RefundAsync(payment);
+        var refund = await _service.RefundAsync(payment, Guid.NewGuid().ToString());
 
         Assert.Equal(15.00m, refund.Amount);
         Assert.Equal(15.00m, payment.AmountRefunded);
@@ -113,10 +113,10 @@ public class RefundServiceTests : IDisposable
 
         _mollieClient.CreateRefundAsync(
             Arg.Any<string>(), Arg.Any<decimal>(), Arg.Any<string>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(CreateMockRefundResponse("re_evt", "pending"));
 
-        await _service.RefundAsync(payment, 10.00m);
+        await _service.RefundAsync(payment, Guid.NewGuid().ToString(), 10.00m);
 
         await _dispatcher.Received(1).DispatchAsync(
             Arg.Is<Events.RefundInitiated<string>>(e =>
@@ -136,13 +136,13 @@ public class RefundServiceTests : IDisposable
 
         _mollieClient.CreateRefundAsync(
             Arg.Any<string>(), Arg.Any<decimal>(), Arg.Any<string>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(CreateMockRefundResponse("re_mollie", "pending"));
 
-        await _service.RefundAsync(payment, 7.50m, "test refund");
+        await _service.RefundAsync(payment, Guid.NewGuid().ToString(), 7.50m, "test refund");
 
         await _mollieClient.Received(1).CreateRefundAsync(
-            "tr_mollie", 7.50m, "USD", "test refund", Arg.Any<CancellationToken>());
+            "tr_mollie", 7.50m, "USD", "test refund", Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -157,10 +157,10 @@ public class RefundServiceTests : IDisposable
 
         _mollieClient.CreateRefundAsync(
             Arg.Any<string>(), Arg.Any<decimal>(), Arg.Any<string>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(CreateMockRefundResponse("re_full", "pending"));
 
-        var refund = await _service.RefundCompletelyAsync(payment);
+        var refund = await _service.RefundCompletelyAsync(payment, Guid.NewGuid().ToString());
 
         Assert.Equal(25.00m, refund.Amount);
     }
@@ -243,10 +243,10 @@ public class RefundServiceTests : IDisposable
 
         _mollieClient.CreateRefundAsync(
             Arg.Any<string>(), Arg.Any<decimal>(), Arg.Any<string>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(CreateMockRefundResponse("re_persist", "pending"));
 
-        var refund = await _service.RefundAsync(payment, 10.00m);
+        var refund = await _service.RefundAsync(payment, Guid.NewGuid().ToString(), 10.00m);
 
         var saved = await _db.Refunds.FindAsync(refund.Id);
         Assert.NotNull(saved);

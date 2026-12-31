@@ -12,4 +12,9 @@ public record OutstandingPaymentResult(string CheckoutUrl, decimal Amount, int R
 /// <param name="RefundedGross">Gross amount refunded.</param>
 /// <param name="UnrefundedNet">Net value that could not be refunded (no refundable payment left, or
 /// the refund failed). 0 in the ordinary case; anything else is owed to the customer.</param>
-public record EarlyEndResult(int RemainingDays, decimal ValueNet, decimal RefundedGross, decimal UnrefundedNet);
+public record EarlyEndResult(int RemainingDays, decimal ValueNet, decimal RefundedGross, decimal UnrefundedNet)
+{
+    /// <summary>Gross amount of refunds that are stored but not yet confirmed by Mollie. The recovery
+    /// job finishes them; do not pay them by other means. Not part of <c>UnrefundedNet</c>.</summary>
+    public decimal PendingGross { get; init; }
+}

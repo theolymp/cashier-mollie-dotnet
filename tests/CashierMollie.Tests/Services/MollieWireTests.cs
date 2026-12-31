@@ -147,7 +147,7 @@ public class MollieWireTests
     public async Task Refund_CreateAndGet()
     {
         var mollie = new RecordingMollie().Answer(Refund);
-        Assert.Equal("re_1", (await mollie.Service.CreateRefundAsync("tr_1", 3.005m, "EUR", "why", default)).Id);
+        Assert.Equal("re_1", (await mollie.Service.CreateRefundAsync("tr_1", 3.005m, "EUR", "why", null, default)).Id);
         AssertSent(mollie, "POST", "/v2/payments/tr_1/refunds", """{"amount":{"currency":"EUR","value":"3.01"},"description":"why"}""");
 
         mollie = new RecordingMollie().Answer(Refund);
@@ -213,7 +213,7 @@ public class MollieWireTests
         ["getMandate"] = s => s.GetMandateAsync("cst_1", "mdt_1", default),
         ["listMandates"] = s => s.GetMandateListAsync("cst_1", default),
         ["revokeMandate"] = s => s.RevokeMandateAsync("cst_1", "mdt_1", default),
-        ["createRefund"] = s => s.CreateRefundAsync("tr_1", 1m, "EUR", null, default),
+        ["createRefund"] = s => s.CreateRefundAsync("tr_1", 1m, "EUR", null, null, default),
         ["getRefund"] = s => s.GetRefundAsync("tr_1", "re_1", default),
     };
 

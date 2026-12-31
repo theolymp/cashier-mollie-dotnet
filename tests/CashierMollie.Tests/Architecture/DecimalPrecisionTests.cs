@@ -66,13 +66,13 @@ public class DecimalPrecisionTests
             .ToList();
 
         // Known-positive for the sweep itself: an empty set would satisfy the loop below for any
-        // expectation. 20 mapped properties, against 23 public decimal members -- Total, TaxAmount
-        // and TotalWithTax on OrderItem are computed and [NotMapped]. A count of 23 here would mean
+        // expectation. 21 mapped properties, against 24 public decimal members -- Total, TaxAmount
+        // and TotalWithTax on OrderItem are computed and [NotMapped]. A count of 24 here would mean
         // EF had started persisting them; anything else means a column arrived or left. 13 until
         // 0.6.0, which added the price snapshot on Subscription (PriceNet, TaxRatePercent,
         // CycleValueNet) and the net split on Payment (AmountNet, TaxRatePercent, CreditNet);
-        // then Charge.Amount.
-        Assert.Equal(20, decimals.Count);
+        // then Charge.Amount and RefundRequest.Amount.
+        Assert.Equal(21, decimals.Count);
 
         // Collected rather than asserted one by one, so a failure names the column instead of
         // printing "expected 18, actual null" about an unidentified property.

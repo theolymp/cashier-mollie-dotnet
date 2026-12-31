@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using CashierMollie.Data;
 using CashierMollie.Events;
 using CashierMollie.Exceptions;
@@ -6,12 +8,24 @@ using CashierMollie.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using RefundResponse = Mollie.Api.Models.Refund.Response.RefundResponse;
 
 namespace CashierMollie.Services;
 
 /// <summary>Manages refund creation and tracking via Mollie.</summary>
 public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEquatable<TKey>
 {
+    /// <summary>A request Mollie was asked about this recently may still be on its way.</summary>
+    private static readonly TimeSpan ResendAfter = TimeSpan.FromMinutes(5);
+
+    /// <summary>A request is sent this long after its claim at most (see <c>ChargeBuilder</c>).</summary>
+    private static readonly TimeSpan SendWithin = TimeSpan.FromMinutes(1);
+
+    /// <summary>After this long nothing is sent any more; a person decides.</summary>
+    private static readonly TimeSpan GiveUpAfter = TimeSpan.FromHours(24);
+
+    private const int MaxKeyLength = 255;
+
     private readonly CashierDbContext<TKey> _db;
     private readonly IMollieClientService _mollieClient;
     private readonly ICashierEventDispatcher _dispatcher;
@@ -31,59 +45,109 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
     }
 
     /// <inheritdoc />
-    public async Task<Refund<TKey>> RefundAsync(Payment<TKey> payment, decimal? amount = null,
-        string? description = null, CancellationToken ct = default)
+    public async Task<Refund<TKey>> RefundAsync(Payment<TKey> payment, string idempotencyKey,
+        decimal? amount = null, string? description = null, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(payment);
+        ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(idempotencyKey.Length, MaxKeyLength, nameof(idempotencyKey));
         decimal refundAmount = amount ?? payment.Amount;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(refundAmount);
+        RefuseTransaction();
 
-        string currency = payment.Currency;
-
-        // Booked before Mollie is asked: Mollie can call the webhook before the call returns, and
-        // the webhook takes every refunded amount it does not find here for one made elsewhere.
+        string keyHash = RefundRequests.Hash(idempotencyKey);
         var row = await _db.Payments.FirstOrDefaultAsync(p => p.Id == payment.Id, ct) ?? payment;
-        await BookAsync(row, refundAmount, ct);
-        payment.AmountRefunded = row.AmountRefunded;
+        var request = await FindAsync(payment.Id, keyHash, ct);
+        if (request is null)
+        {
+            if (idempotencyKey.StartsWith(RefundRequests.ReservedPrefix, StringComparison.Ordinal))
+                throw new ArgumentException(
+                    $"Keys starting '{RefundRequests.ReservedPrefix}' belong to the library.", nameof(idempotencyKey));
+            request = await CreateAsync(row, idempotencyKey, refundAmount, description, ct);
+        }
 
-        Mollie.Api.Models.Refund.Response.RefundResponse mollieRefund;
+        if (request.Amount != refundAmount || request.Currency != payment.Currency
+            || request.Description != description)
+        {
+            throw new RefundConflictException(
+                $"The key '{idempotencyKey}' was used on payment {payment.Id} for another amount or description.");
+        }
+
         try
         {
-            mollieRefund = await _mollieClient.CreateRefundAsync(
-                payment.MolliePaymentId, refundAmount, currency, description, ct);
+            return await CompleteAsync(request, row, ct);
         }
-        catch (Exception ex)
+        finally
         {
-            await SettleFailedRefundAsync(row, refundAmount, ex);
             payment.AmountRefunded = row.AmountRefunded;
-            throw;
         }
-
-        var refund = new Refund<TKey>
-        {
-            OwnerId = payment.OwnerId,
-            PaymentId = payment.Id,
-            MollieRefundId = mollieRefund.Id,
-            Status = mollieRefund.Status ?? "pending",
-            Amount = refundAmount,
-            Currency = currency,
-            Description = description,
-        };
-        _db.Refunds.Add(refund);
-
-        // Mollie has refunded: a caller that gives up now must not lose the record or the event. The
-        // event goes through the outbox, so a throwing handler does not make this call throw (a
-        // caller would take the refund for failed and pay it a second time).
-        var outbox = new OutboxService<TKey>(_db, _dispatcher, _options.Outbox, _logger, TimeProvider.System);
-        await outbox.RecordAsync(new RefundInitiated<TKey>(payment, refundAmount, currency, payment.OwnerId),
-            $"RefundInitiated:{refund.MollieRefundId}", CancellationToken.None, withStateSave: true);
-        await _db.SaveChangesAsync(CancellationToken.None);
-        await PaymentEvents.DispatchAfterChargeAsync(outbox, _logger, payment.MolliePaymentId, CancellationToken.None);
-
-        return refund;
     }
 
-    /// <summary>Adds the amount to the stored total and saves.</summary>
-    private async Task BookAsync(Payment<TKey> row, decimal amount, CancellationToken ct)
+    /// <inheritdoc />
+    public Task<Refund<TKey>> RefundCompletelyAsync(Payment<TKey> payment, string idempotencyKey,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(payment);
+        return RefundAsync(payment, idempotencyKey, payment.Amount, null, ct);
+    }
+
+    /// <inheritdoc />
+    public async Task<int> ResumePendingAsync(CancellationToken ct = default)
+    {
+        RefuseTransaction();
+        var now = DateTimeOffset.UtcNow;
+        // Compared here, not in the query: SQLite cannot compare DateTimeOffset.
+        var open = await _db.RefundRequests.Where(r => r.MollieRefundId == null).ToListAsync(ct);
+        int completed = 0;
+        foreach (var request in open.OrderBy(r => r.Id))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (now - (request.SentAt ?? request.CreatedAt) < ResendAfter)
+                continue;
+            var payment = await _db.Payments.FirstOrDefaultAsync(p => p.Id == request.PaymentId, ct);
+            if (payment is null)
+                continue;
+            try
+            {
+                await _db.Entry(request).ReloadAsync(ct);
+                await CompleteAsync(request, payment, ct);
+                completed++;
+            }
+            catch (RefundPendingException ex)
+            {
+                LogStillPending(request.IdempotencyKey, request.PaymentId, ex);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                LogResumeFailed(request.IdempotencyKey, request.PaymentId, ex);
+            }
+        }
+
+        return completed;
+    }
+
+    // Inside a transaction the stored request would roll back with it, while the refund would not.
+    private void RefuseTransaction()
+    {
+        if (_db.Database.CurrentTransaction is not null || System.Transactions.Transaction.Current is not null)
+        {
+            throw new InvalidOperationException(
+                "A refund cannot be made inside a database transaction: its record must be saved before Mollie is called.");
+        }
+    }
+
+    private async Task<RefundRequest<TKey>?> FindAsync(long paymentId, string keyHash, CancellationToken ct)
+    {
+        var request = await _db.RefundRequests
+            .FirstOrDefaultAsync(r => r.PaymentId == paymentId && r.KeyHash == keyHash, ct);
+        if (request is not null)
+            await _db.Entry(request).ReloadAsync(ct);
+        return request;
+    }
+
+    /// <summary>Stores the request and books its amount on the payment in one save.</summary>
+    private async Task<RefundRequest<TKey>> CreateAsync(Payment<TKey> row, string idempotencyKey, decimal amount,
+        string? description, CancellationToken ct)
     {
         var entry = _db.Entry(row);
         if (entry.State == EntityState.Unchanged)
@@ -91,60 +155,136 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
 
         for (int attempt = 1; ; attempt++)
         {
-            decimal before = row.AmountRefunded;
-            if (before + amount > row.Amount)
+            if (row.AmountRefunded + amount > row.Amount)
                 throw new CashierException(
-                    $"Refund amount {amount} exceeds maximum refundable amount {row.Amount - before}.");
+                    $"Refund amount {amount} exceeds maximum refundable amount {row.Amount - row.AmountRefunded}.");
 
-            row.AmountRefunded = before + amount;
+            var request = RefundRequests.Add(_db, row, idempotencyKey, amount, description);
             try
             {
                 await _db.SaveChangesAsync(ct);
-                return;
+                return request;
             }
             catch (DbUpdateConcurrencyException) when (attempt < 3)
             {
+                _db.Entry(request).State = EntityState.Detached;
                 await entry.ReloadAsync(ct);
+            }
+            catch (DbUpdateException ex) when (ex is not DbUpdateConcurrencyException)
+            {
+                // The unique index: a concurrent call with this key stored its row first. Its
+                // booking counts; ours must not be saved by a later save.
+                _db.Entry(request).State = EntityState.Detached;
+                await entry.ReloadAsync(ct);
+                if (await FindAsync(row.Id, request.KeyHash, ct) is not { } winner)
+                    throw;
+                return winner;
             }
         }
     }
 
-    /// <summary>
-    /// Takes the booking back when no refund was made: Mollie refused (4xx other than 408 and 409),
-    /// or the outcome is unknown, no other refund is booked without its record, and Mollie shows
-    /// exactly the recorded refunds. In every other case the booking stays, so the amount is not
-    /// refunded twice.
-    /// </summary>
-    private async Task SettleFailedRefundAsync(Payment<TKey> row, decimal amount, Exception error)
+    private async Task<Refund<TKey>> CompleteAsync(RefundRequest<TKey> request, Payment<TKey> payment,
+        CancellationToken ct)
+    {
+        if (request.MollieRefundId is { } recorded)
+            return await _db.Refunds.SingleAsync(r => r.MollieRefundId == recorded, ct);
+
+        // Never sent: nothing can be at Mollie, send it.
+        if (request.SentAt is null)
+            return await SendAsync(request, payment, first: true, ct);
+
+        List<RefundResponse> listed;
+        decimal refundedAtMollie;
+        try
+        {
+            var atMollie = await _mollieClient.GetPaymentAsync(payment.MolliePaymentId, ct);
+            refundedAtMollie = atMollie.AmountRefunded?.Value ?? 0m;
+            // Listed after the payment was read: what its total counts is in the list.
+            listed = await _mollieClient.ListRefundsAsync(payment.MolliePaymentId, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            throw Pending(request, "Mollie could not be asked about the refund", ex);
+        }
+
+        if (listed.FirstOrDefault(r => RefundRequests.Reference(r) == request.Reference) is { } found)
+            return await RecordAsync(request, payment, found);
+
+        var now = DateTimeOffset.UtcNow;
+        if (now - request.SentAt < ResendAfter)
+            throw Pending(request, "The refund may still be in progress");
+
+        if (now - request.CreatedAt >= GiveUpAfter)
+        {
+            await ReportAsync(request, "Mollie lists no such refund a day after it was requested", ct);
+            throw Pending(request, "The refund is too old to be sent again");
+        }
+
+        var unlisted = await RefundRequests.UnlistedAsync(_db, payment.Id, listed, ct);
+        await _db.Entry(payment).ReloadAsync(ct);
+        if (refundedAtMollie + unlisted > payment.AmountRefunded)
+        {
+            await ReportAsync(request,
+                "Mollie shows more refunded on the payment than can be told apart from this request", ct);
+            throw Pending(request, "Sending the refund again could pay it twice");
+        }
+
+        return await SendAsync(request, payment, first: false, ct);
+    }
+
+    private async Task<Refund<TKey>> SendAsync(RefundRequest<TKey> request, Payment<TKey> payment, bool first,
+        CancellationToken ct)
+    {
+        // Claimed before the call: of two instances only one saves, and only that one sends.
+        var claimedAt = DateTimeOffset.UtcNow;
+        request.SentAt = claimedAt;
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            _db.Entry(request).State = EntityState.Detached;
+            throw Pending(request, "Another call is sending this refund", ex);
+        }
+
+        // Last thing before the call: whoever was held up since the claim must not send.
+        if (DateTimeOffset.UtcNow - claimedAt >= SendWithin)
+            throw Pending(request, "The refund was held up before it could be sent");
+
+        RefundResponse response;
+        try
+        {
+            using var keyScope = MollieIdempotency.Use("cashier-refund-" + request.Reference);
+            response = await _mollieClient.CreateRefundAsync(payment.MolliePaymentId, request.Amount,
+                request.Currency, request.Description,
+                new Dictionary<string, string> { [RefundRequests.MetadataKey] = request.Reference }, ct);
+        }
+        // Only the first send: a refusal of a repeat can be caused by the first one having paid.
+        catch (Exception ex) when (first && ManagedBillingEngine<TKey>.IsRefusal(ex))
+        {
+            await WithdrawAsync(request, payment);
+            throw;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            LogOutcomeUnknown(payment.MolliePaymentId, request.Amount, ex);
+            throw Pending(request, "No answer from Mollie for the refund", ex);
+        }
+
+        return await RecordAsync(request, payment, response);
+    }
+
+    /// <summary>Mollie refused: removes the request and takes its booking back in one save.</summary>
+    private async Task WithdrawAsync(RefundRequest<TKey> request, Payment<TKey> payment)
     {
         try
         {
-            var entry = _db.Entry(row);
-            int? status = error switch
-            {
-                Mollie.Api.Client.MollieApiException api => api.Details.Status,
-                Testing.FakeMollieException fake => fake.Status,
-                _ => null,
-            };
-            if (status is not (>= 400 and < 500 and not 408 and not 409))
-            {
-                var atMollie = await _mollieClient.GetPaymentAsync(row.MolliePaymentId, CancellationToken.None);
-                await entry.ReloadAsync(CancellationToken.None);
-                // Summed here: SQLite cannot sum decimals.
-                var recorded = await _db.Refunds.Where(r => r.PaymentId == row.Id)
-                    .Select(r => r.Amount).ToListAsync(CancellationToken.None);
-                decimal confirmed = recorded.Sum();
-                if (row.AmountRefunded != confirmed + amount || (atMollie.AmountRefunded?.Value ?? 0m) != confirmed)
-                {
-                    LogOutcomeUnknown(row.MolliePaymentId, amount, error);
-                    return;
-                }
-            }
-
             for (int attempt = 1; ; attempt++)
             {
-                await entry.ReloadAsync(CancellationToken.None);
-                row.AmountRefunded = Math.Max(0m, row.AmountRefunded - amount);
+                await _db.Entry(payment).ReloadAsync(CancellationToken.None);
+                payment.AmountRefunded = Math.Max(0m, payment.AmountRefunded - request.Amount);
+                _db.RefundRequests.Remove(request);
                 try
                 {
                     await _db.SaveChangesAsync(CancellationToken.None);
@@ -152,28 +292,113 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
                 }
                 catch (DbUpdateConcurrencyException) when (attempt < 3)
                 {
+                    _db.Entry(request).State = EntityState.Unchanged;
                 }
             }
         }
         catch (Exception ex)
         {
-            LogRollbackFailed(row.MolliePaymentId, amount, ex);
+            // The request stays; a resume sends it again and, if refused again, reports it.
+            LogWithdrawFailed(payment.MolliePaymentId, request.Amount, ex);
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Error,
-        Message = "A refund of {Amount} on payment {PaymentId} failed with an unknown outcome and stays booked "
-            + "as refunded. Check it at Mollie.")]
-    private partial void LogOutcomeUnknown(string paymentId, decimal amount, Exception exception);
+    /// <summary>Stores what Mollie holds for the request. Mollie has acted, so nothing cancels this.</summary>
+    private async Task<Refund<TKey>> RecordAsync(RefundRequest<TKey> request, Payment<TKey> payment,
+        RefundResponse response)
+    {
+        var none = CancellationToken.None;
+        string status = response.Status ?? "pending";
+        bool notPaid = status is "failed" or "canceled";
+        for (int attempt = 1; ; attempt++)
+        {
+            var refund = new Refund<TKey>
+            {
+                OwnerId = payment.OwnerId,
+                PaymentId = payment.Id,
+                MollieRefundId = response.Id,
+                Status = status,
+                Amount = request.Amount,
+                Currency = request.Currency,
+                Description = request.Description,
+            };
+            _db.Refunds.Add(refund);
+            request.MollieRefundId = response.Id;
+            if (notPaid)
+            {
+                await _db.Entry(payment).ReloadAsync(none);
+                payment.AmountRefunded = Math.Max(0m, payment.AmountRefunded - request.Amount);
+            }
 
-    [LoggerMessage(Level = LogLevel.Error,
-        Message = "A refund of {Amount} on payment {PaymentId} failed and its booking could not be taken back. "
-            + "Check the payment at Mollie and its stored refunded amount.")]
-    private partial void LogRollbackFailed(string paymentId, decimal amount, Exception exception);
+            // Through the outbox, so a throwing handler does not make the call throw (a caller
+            // would take the refund for failed and pay it a second time).
+            var outbox = new OutboxService<TKey>(_db, _dispatcher, _options.Outbox, _logger, TimeProvider.System);
+            if (notPaid)
+            {
+                await outbox.RecordAsync(new RefundFailed<TKey>(payment, request.IdempotencyKey, request.Amount,
+                        request.Currency, status, payment.OwnerId),
+                    $"RefundFailed:{request.Reference}", none, withStateSave: true);
+            }
+            else
+            {
+                await outbox.RecordAsync(new RefundInitiated<TKey>(payment, request.Amount, request.Currency,
+                        payment.OwnerId),
+                    $"RefundInitiated:{request.Reference}", none, withStateSave: true);
+            }
 
-    /// <inheritdoc />
-    public Task<Refund<TKey>> RefundCompletelyAsync(Payment<TKey> payment, CancellationToken ct = default)
-        => RefundAsync(payment, payment.Amount, null, ct);
+            try
+            {
+                await _db.SaveChangesAsync(none);
+            }
+            catch (DbUpdateException) when (attempt < 3)
+            {
+                // Recorded by someone else meanwhile (return theirs), or the payment moved (again).
+                _db.Entry(refund).State = EntityState.Detached;
+                foreach (var added in _db.ChangeTracker.Entries<OutboxEvent>()
+                             .Where(e => e.State == EntityState.Added).ToList())
+                {
+                    added.State = EntityState.Detached;
+                }
+
+                await _db.Entry(request).ReloadAsync(none);
+                await _db.Entry(payment).ReloadAsync(none);
+                if (await _db.Refunds.FirstOrDefaultAsync(r => r.MollieRefundId == response.Id, none) is { } theirs)
+                    return theirs;
+                continue;
+            }
+
+            await PaymentEvents.DispatchAfterChargeAsync(outbox, _logger, payment.MolliePaymentId, none);
+            return refund;
+        }
+    }
+
+    private static RefundPendingException Pending(RefundRequest<TKey> request, string reason, Exception? inner = null)
+    {
+        string message = $"{reason}. Refund '{request.IdempotencyKey}' on payment {request.PaymentId} stays booked; "
+            + "repeat later with the same key.";
+        return inner is null ? new RefundPendingException(message) : new RefundPendingException(message, inner);
+    }
+
+    private async Task ReportAsync(RefundRequest<TKey> request, string reason, CancellationToken ct)
+    {
+        if (request.ReportedAt is not null)
+            return;
+        LogUnresolved(request.IdempotencyKey, request.PaymentId, reason);
+        try
+        {
+            request.ReportedAt = DateTimeOffset.UtcNow;
+            var outbox = new OutboxService<TKey>(_db, _dispatcher, _options.Outbox, _logger, TimeProvider.System);
+            await outbox.RecordAsync(new RefundUnresolved<TKey>(request.PaymentId, request.IdempotencyKey,
+                    request.Reference, request.Amount, request.Currency, reason, request.OwnerId),
+                $"RefundUnresolved:{request.Reference}", ct, withStateSave: true);
+            await _db.SaveChangesAsync(ct);
+            await outbox.DispatchRecordedAsync(ct, afterCharge: true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogReportFailed(request.IdempotencyKey, ex);
+        }
+    }
 
     /// <inheritdoc />
     public async Task<Refund<TKey>?> GetRefundAsync(long refundId, CancellationToken ct = default)
@@ -182,4 +407,73 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
     /// <inheritdoc />
     public async Task<List<Refund<TKey>>> GetRefundsForPaymentAsync(long paymentId, CancellationToken ct = default)
         => await _db.Refunds.Where(r => r.PaymentId == paymentId).ToListAsync(ct);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "A refund of {Amount} on payment {PaymentId} has an unknown outcome and stays booked and open")]
+    private partial void LogOutcomeUnknown(string paymentId, decimal amount, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Mollie refused a refund of {Amount} on payment {PaymentId}, but the request could not be removed")]
+    private partial void LogWithdrawFailed(string paymentId, decimal amount, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Refund {Key} on payment {PaymentId} is still pending")]
+    private partial void LogStillPending(string key, long paymentId, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Resuming refund {Key} on payment {PaymentId} failed")]
+    private partial void LogResumeFailed(string key, long paymentId, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Refund {Key} on payment {PaymentId} needs a person: {Reason}")]
+    private partial void LogUnresolved(string key, long paymentId, string reason);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Reporting refund {Key} as unresolved failed")]
+    private partial void LogReportFailed(string key, Exception exception);
+}
+
+/// <summary>What the refund service, the engine and the webhook share about refund requests.</summary>
+internal static class RefundRequests
+{
+    public const string ReservedPrefix = "cashier:";
+
+    public const string MetadataKey = "cashier_refund";
+
+    public static string Hash(string key) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+
+    public static string? Reference(RefundResponse refund) =>
+        MetadataJson.TryDeserialise(refund.Metadata, out var metadata) && metadata is not null
+        && metadata.TryGetValue(MetadataKey, out var reference)
+            ? reference
+            : null;
+
+    /// <summary>Adds a request and books its amount on the payment; the caller saves.</summary>
+    public static RefundRequest<TKey> Add<TKey>(CashierDbContext<TKey> db, Payment<TKey> payment, string key,
+        decimal amount, string? description) where TKey : IEquatable<TKey>
+    {
+        var request = new RefundRequest<TKey>
+        {
+            OwnerId = payment.OwnerId,
+            PaymentId = payment.Id,
+            IdempotencyKey = key,
+            KeyHash = Hash(key),
+            Reference = Guid.NewGuid().ToString("N"),
+            Amount = amount,
+            Currency = payment.Currency,
+            Description = description,
+        };
+        db.RefundRequests.Add(request);
+        payment.AmountRefunded += amount;
+        return request;
+    }
+
+    /// <summary>The open amounts of a payment that are booked but not among Mollie's refunds.</summary>
+    public static async Task<decimal> UnlistedAsync<TKey>(CashierDbContext<TKey> db, long paymentId,
+        IReadOnlyCollection<RefundResponse> listed, CancellationToken ct) where TKey : IEquatable<TKey>
+    {
+        // Summed here: SQLite cannot sum decimals.
+        var open = await db.RefundRequests.AsNoTracking()
+            .Where(r => r.PaymentId == paymentId && r.MollieRefundId == null)
+            .Select(r => new { r.Reference, r.Amount })
+            .ToListAsync(ct);
+        var known = listed.Select(Reference).ToHashSet();
+        return open.Where(r => !known.Contains(r.Reference)).Sum(r => r.Amount);
+    }
 }

@@ -8,6 +8,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 Not yet run against Mollie's test mode with this Mollie.Api version.
 
+### Changed (crash-safe refunds)
+- **Schema:** new table `cashier_refund_requests`. Add a migration; no existing table or row changes.
+- **Breaking:** `IRefundService.RefundAsync` and `RefundCompletelyAsync` take an idempotency key, and
+  the interface has `ResumePendingAsync`. `IMollieClientService.CreateRefundAsync` takes `metadata`,
+  and `ListRefundsAsync` is new.
+- A process that stops in the middle of a refund no longer loses it or pays it twice: the request is
+  stored first and found again by its metadata at Mollie. `RefundRecoveryBackgroundService` (on by
+  default) finishes open ones.
+- A refund with an unclear outcome now stays booked and throws `RefundPendingException`; it is no
+  longer taken back.
+- New events `RefundFailed<TKey>` and `RefundUnresolved<TKey>`; `EarlyEndResult` and `UpgradeResult`
+  have `PendingGross`.
+
 ### Changed (Mollie.Api 5)
 - **Breaking:** requires `Mollie.Api` 5.1.1 (was 4.20). `IMollieClientService` keeps its signatures and
   still throws `MollieApiException` when Mollie refuses a call, but the Mollie.Api types it returns

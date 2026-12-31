@@ -325,8 +325,16 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     private partial void LogCreatedEventFailed(long subscriptionId, Exception ex);
 
     /// <inheritdoc />
-    public async Task CancelSubscriptionAsync(Subscription<TKey> subscription, bool immediately,
-        CancellationToken ct = default)
+    public Task CancelSubscriptionAsync(Subscription<TKey> subscription, bool immediately,
+        CancellationToken ct = default) =>
+        CancelAsync(subscription, immediately, refunds: null, ct);
+
+    /// <summary>
+    /// Ends a subscription. The refunds it causes are stored in the same save as the end, so a
+    /// crash cannot leave the one without the other.
+    /// </summary>
+    private async Task CancelAsync(Subscription<TKey> subscription, bool immediately, RefundPlan? refunds,
+        CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
         bool pastDue = subscription.Status == SubscriptionStatus.PastDue;
@@ -367,7 +375,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         // active, and nothing registers it at Mollie again (it has an end date).
         if (!pastDue)
             subscription.Status = SubscriptionStatus.Cancelled;
-        await SaveCancellationAsync(subscription, ct);
+        await SaveWithRefundsAsync(refunds, () => SaveCancellationAsync(subscription, ct), ct);
 
         await _eventDispatcher.DispatchAsync(
             new SubscriptionCancelled<TKey>(subscription, subscription.OwnerId), ct);
@@ -645,6 +653,19 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             r.EndsAt = now;
         }
 
+        // ── A surplus to refund is stored with the upgrade and sent afterwards ──
+        var refunds = new RefundPlan();
+        foreach (var (sub, _, value) in values)
+        {
+            // Without an offset every value is refunded; with one only what the price did not
+            // absorb, taken from the replaced subscriptions in the order given.
+            decimal portion = Math.Min(value, toRefundNet);
+            if (portion <= 0m)
+                continue;
+            toRefundNet -= portion;
+            refunds.Add(sub, portion);
+        }
+
         var subscription = new Subscription<TKey>
         {
             OwnerId = owner.Id,
@@ -677,7 +698,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             _db.Payments.Add(payment);
         }
 
-        await _db.SaveChangesAsync(ct);
+        await SaveWithRefundsAsync(refunds, () => _db.SaveChangesAsync(ct), ct);
 
         foreach (var r in replaces)
             r.ReplacedBySubscriptionId = subscription.Id;
@@ -718,29 +739,17 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         // ── Refund a surplus last: a refund that fails leaves money owed, not service missing ──
         var refunded = new Dictionary<long, decimal>();
         decimal unrefunded = 0m;
-        foreach (var (sub, _, value) in values)
+        decimal pending = 0m;
+        foreach (var share in refunds.Shares)
         {
-            // Without an offset every value is refunded; with one only what the price did not
-            // absorb, taken from the replaced subscriptions in the order given.
-            decimal portion = Math.Min(value, toRefundNet);
-            if (portion <= 0m)
-                continue;
-            toRefundNet -= portion;
-            try
-            {
-                var (gross, left, failed) = await RefundNetAsync(sub, portion, ct);
-                refunded[sub.Id] = gross;
-                unrefunded += left;
-                if (failed)
-                    incomplete.Add($"Refund for subscription {sub.Id}");
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
-            {
-                // Refunds already made are recorded by RefundService; the rest is reported.
-                LogUpgradeStepFailed(subscription.Id, "refund the surplus", ex);
-                unrefunded += portion;
-                incomplete.Add($"Refund for subscription {sub.Id}");
-            }
+            var outcome = await SendRefundsAsync(share, ct);
+            refunded[share.Replaced.Id] = outcome.Gross;
+            unrefunded += outcome.LeftNet;
+            pending += outcome.PendingGross;
+            if (outcome.Failed)
+                incomplete.Add($"Refund for subscription {share.Replaced.Id}");
+            else if (outcome.PendingGross > 0m)
+                incomplete.Add($"Refund for subscription {share.Replaced.Id} is still pending");
         }
 
         if (unrefunded > 0m)
@@ -756,7 +765,10 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             chargedGross,
             payment,
             unrefunded,
-            incomplete);
+            incomplete)
+        {
+            PendingGross = pending,
+        };
 
         // Through the outbox: the customer is charged (or credited), so a throwing handler must
         // not make this call throw and invite a second upgrade.
@@ -775,15 +787,86 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         return result;
     }
 
+    /// <summary>One refund of a plan: a part of a payment, stored under a key of the library's own.</summary>
+    private sealed record PlannedRefund(Payment<TKey> Payment, RefundRequest<TKey> Request, decimal CoveredNet);
+
+    /// <summary>What one replaced or ended subscription gets back.</summary>
+    private sealed class RefundShare(Subscription<TKey> replaced, decimal net)
+    {
+        public Subscription<TKey> Replaced { get; } = replaced;
+
+        public decimal Net { get; } = net;
+
+        public List<PlannedRefund> Parts { get; } = [];
+
+        /// <summary>Net value no refundable payment covers.</summary>
+        public decimal LeftNet { get; set; } = net;
+    }
+
+    private sealed class RefundPlan
+    {
+        public List<RefundShare> Shares { get; } = [];
+
+        public void Add(Subscription<TKey> replaced, decimal net) => Shares.Add(new RefundShare(replaced, net));
+    }
+
     /// <summary>
-    /// Refunds a net amount of a replaced subscription's value onto the payments that paid for it:
+    /// Adds the plan's refund requests to the context and saves them together with what
+    /// <paramref name="save"/> writes. A payment another refund moved meanwhile is read and
+    /// planned again; on any other failure the requests are dropped, so no later save writes them.
+    /// </summary>
+    private async Task SaveWithRefundsAsync(RefundPlan? plan, Func<Task> save, CancellationToken ct)
+    {
+        if (plan is null || plan.Shares.Count == 0)
+        {
+            await save();
+            return;
+        }
+
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                foreach (var share in plan.Shares)
+                    await PlanRefundsAsync(share, ct);
+                await save();
+                return;
+            }
+            catch (DbUpdateConcurrencyException ex) when (attempt < 3 && ex.Entries.All(e => e.Entity is Payment<TKey>))
+            {
+                await DiscardAsync(plan, ct);
+            }
+            catch
+            {
+                await DiscardAsync(plan, CancellationToken.None);
+                throw;
+            }
+        }
+    }
+
+    private async Task DiscardAsync(RefundPlan plan, CancellationToken ct)
+    {
+        foreach (var share in plan.Shares)
+        {
+            foreach (var part in share.Parts)
+            {
+                _db.Entry(part.Request).State = EntityState.Detached;
+                await _db.Entry(part.Payment).ReloadAsync(ct);
+            }
+
+            share.Parts.Clear();
+            share.LeftNet = share.Net;
+        }
+    }
+
+    /// <summary>
+    /// Splits a net amount of a replaced subscription's value onto the payments that paid for it:
     /// its own, then those of the subscriptions it replaced in turn, most recent first. Each part
     /// is refunded at the tax rate that payment was charged at.
     /// </summary>
-    /// <returns>The gross amount refunded and the net amount that found no refundable payment.</returns>
-    private async Task<(decimal Gross, decimal LeftNet, bool Failed)> RefundNetAsync(Subscription<TKey> replaced,
-        decimal net, CancellationToken ct)
+    private async Task PlanRefundsAsync(RefundShare share, CancellationToken ct)
     {
+        var replaced = share.Replaced;
         var ownerSubs = await _db.Subscriptions
             .Where(s => s.OwnerId!.Equals(replaced.OwnerId))
             .Select(s => new { s.Id, s.ReplacedBySubscriptionId })
@@ -809,41 +892,79 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
                 && p.Status == "paid" && p.AmountNet != null)
             .ToListAsync(ct);
 
-        decimal grossTotal = 0m;
-        decimal left = net;
+        long cycle = replaced.CycleStartedAt?.UtcTicks ?? 0;
         foreach (var p in payments.OrderByDescending(p => p.PaidAt))
         {
-            if (left <= 0m)
+            if (share.LeftNet <= 0m)
                 break;
+            // What another context refunded since this one read the row must be seen.
+            var entry = _db.Entry(p);
+            if (entry.State == EntityState.Unchanged)
+                await entry.ReloadAsync(ct);
             decimal refundable = p.Amount - p.AmountRefunded - p.AmountChargedBack;
             if (refundable <= 0m)
                 continue;
 
             decimal rate = p.TaxRatePercent ?? 0m;
-            decimal gross = Money.Gross(left, rate);
-            decimal coveredNet = left;
+            decimal gross = Money.Gross(share.LeftNet, rate);
+            decimal coveredNet = share.LeftNet;
             if (gross > refundable)
             {
                 gross = refundable;
                 coveredNet = Money.RoundCents(refundable / (1m + (rate / 100m)));
             }
 
+            var request = RefundRequests.Add(_db, p,
+                FormattableString.Invariant($"{RefundRequests.ReservedPrefix}unused:{replaced.Id}:{cycle}:{p.Id}"),
+                gross, $"Unused days of {replaced.Plan}");
+            share.Parts.Add(new PlannedRefund(p, request, coveredNet));
+            share.LeftNet = Math.Max(0m, share.LeftNet - coveredNet);
+        }
+    }
+
+    /// <summary>
+    /// Sends the stored refunds of a share. Each one is tried: an unsent one stays booked and the
+    /// recovery job sends it, so it must not be reported as owed.
+    /// </summary>
+    /// <returns>The gross amount Mollie confirmed, the net amount still owed, the gross amount
+    /// that is stored but not confirmed, and whether a refund failed.</returns>
+    private async Task<(decimal Gross, decimal LeftNet, decimal PendingGross, bool Failed)> SendRefundsAsync(
+        RefundShare share, CancellationToken ct)
+    {
+        decimal refunded = 0m;
+        decimal pending = 0m;
+        decimal left = share.LeftNet;
+        bool failed = false;
+        foreach (var (payment, request, coveredNet) in share.Parts)
+        {
             try
             {
-                await _refunds.RefundAsync(p, gross, $"Unused days of {replaced.Plan}", ct);
+                var refund = await _refunds.RefundAsync(payment, request.IdempotencyKey, request.Amount,
+                    request.Description, ct);
+                if (refund.Status is "failed" or "canceled")
+                {
+                    left += coveredNet;
+                    failed = true;
+                }
+                else
+                {
+                    refunded += request.Amount;
+                }
+            }
+            catch (Exception ex) when (ManagedBillingEngine<TKey>.IsRefusal(ex) && !ct.IsCancellationRequested)
+            {
+                LogUpgradeStepFailed(share.Replaced.Id, "refund part of the unused days", ex);
+                left += coveredNet;
+                failed = true;
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                // What earlier payments returned stays counted; only the rest is reported as owed.
-                LogUpgradeStepFailed(replaced.Id, "refund part of the unused days", ex);
-                return (grossTotal, left, true);
+                LogUpgradeStepFailed(share.Replaced.Id, "confirm a refund of the unused days", ex);
+                pending += request.Amount;
             }
-
-            grossTotal += gross;
-            left -= coveredNet;
         }
 
-        return (grossTotal, Math.Max(0m, left), false);
+        return (refunded, left, pending, failed);
     }
 
     /// <inheritdoc />
@@ -923,25 +1044,20 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
 
         // Stop the charging first: a refund that fails afterwards leaves money owed, while the
         // opposite order could refund a cycle and then charge the next one.
-        await CancelSubscriptionAsync(subscription, immediately: true, ct);
+        var refunds = new RefundPlan();
+        if (value > 0m)
+            refunds.Add(subscription, value);
+        await CancelAsync(subscription, immediately: true, refunds, ct);
 
         if (value <= 0m)
             return new EarlyEndResult(days, 0m, 0m, 0m);
 
-        try
-        {
-            var (gross, left, _) = await RefundNetAsync(subscription, value, ct);
-            if (left > 0m)
-                LogUnrefundedSurplus(subscription.Id, left);
-            return new EarlyEndResult(days, value, gross, left);
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            // The subscription is ended either way; what could not be refunded is reported, not
-            // thrown, so the caller knows exactly what is still owed.
-            LogUpgradeStepFailed(subscription.Id, "refund the unused days after ending", ex);
-            return new EarlyEndResult(days, value, 0m, value);
-        }
+        // The subscription is ended either way; what could not be refunded is reported, not
+        // thrown, so the caller knows exactly what is still owed.
+        var (gross, left, pending, _) = await SendRefundsAsync(refunds.Shares[0], ct);
+        if (left > 0m)
+            LogUnrefundedSurplus(subscription.Id, left);
+        return new EarlyEndResult(days, value, gross, left) { PendingGross = pending };
     }
 
     /// <inheritdoc />

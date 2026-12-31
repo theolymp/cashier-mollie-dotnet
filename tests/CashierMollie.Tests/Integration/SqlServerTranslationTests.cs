@@ -100,10 +100,10 @@ public class SqlServerTranslationTests
 
         var columns = await db.DecimalColumnsAsync();
 
-        // 19 mapped decimal properties across the six models that have them (13 until 0.6.0).
+        // 21 mapped decimal properties across the models that have them (13 until 0.6.0).
         // Three further decimal members (OrderItem.Total, TaxAmount, TotalWithTax) are computed
-        // and not mapped, so a count of 22 here would mean EF had started persisting them.
-        Assert.Equal(20, columns.Count);
+        // and not mapped, so a count of 24 here would mean EF had started persisting them.
+        Assert.Equal(21, columns.Count);
         foreach (var (table, column, dataType, precision, scale) in columns)
         {
             Assert.Equal("decimal", dataType);
@@ -237,5 +237,12 @@ public class SqlServerTranslationTests
 
         b.Plan = "enterprise";
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => second.SaveChangesAsync());
+    }
+
+    [RequiresSqlServerFact]
+    public async Task Refund_WithALostAnswer_IsRecordedOnce()
+    {
+        await using var db = await SqlServerTestServer.CreateAsync<string>();
+        await RefundRecoveryProviderCheck.LostAnswer_IsRecordedOnce(db.NewContext);
     }
 }

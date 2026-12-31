@@ -73,7 +73,14 @@ public interface IMollieClientService
 
     /// <summary>Creates a refund for a payment.</summary>
     Task<RefundResponse> CreateRefundAsync(string paymentId, decimal amount, string currency,
-        string? description = null, CancellationToken ct = default);
+        string? description = null, IReadOnlyDictionary<string, string>? metadata = null,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Every refund of a payment with its metadata, across all pages. The refund recovery relies on
+    /// it to find what Mollie already made.
+    /// </summary>
+    Task<List<RefundResponse>> ListRefundsAsync(string paymentId, CancellationToken ct = default);
 
     /// <summary>Gets refund details.</summary>
     Task<RefundResponse> GetRefundAsync(string paymentId, string refundId,

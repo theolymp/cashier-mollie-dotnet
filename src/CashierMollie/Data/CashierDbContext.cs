@@ -21,6 +21,8 @@ public class CashierDbContext<TKey> : DbContext where TKey : IEquatable<TKey>
     public DbSet<Refund<TKey>> Refunds => Set<Refund<TKey>>();
     public DbSet<RedeemedCoupon<TKey>> RedeemedCoupons => Set<RedeemedCoupon<TKey>>();
     public DbSet<Charge<TKey>> Charges => Set<Charge<TKey>>();
+    /// <summary>Refunds meant to be made, stored before Mollie is asked.</summary>
+    public DbSet<RefundRequest<TKey>> RefundRequests => Set<RefundRequest<TKey>>();
     public DbSet<OutboxEvent> OutboxEvents => Set<OutboxEvent>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -220,6 +222,16 @@ public static class CashierModelBuilderExtensions
             entity.ToTable("cashier_charges");
             entity.HasIndex(e => new { e.OwnerId, e.KeyHash }).IsUnique();
             entity.HasIndex(e => e.Reference).IsUnique();
+            entity.Property(e => e.Amount).HasPrecision(MoneyPrecision, MoneyScale);
+            entity.Property(e => e.RowVersion).IsConcurrencyToken();
+        });
+
+        modelBuilder.Entity<RefundRequest<TKey>>(entity =>
+        {
+            entity.ToTable("cashier_refund_requests");
+            entity.HasIndex(e => new { e.PaymentId, e.KeyHash }).IsUnique();
+            entity.HasIndex(e => e.Reference).IsUnique();
+            entity.HasIndex(e => e.MollieRefundId);
             entity.Property(e => e.Amount).HasPrecision(MoneyPrecision, MoneyScale);
             entity.Property(e => e.RowVersion).IsConcurrencyToken();
         });
