@@ -625,12 +625,19 @@ Median 151 s from push to done, 2 s of it queueing. Longest steps: service conta
 20 s, test 18 s, .NET setup 15 s, build-path check 12 s. Already short; nothing below is planned
 work, and no check may be dropped or weakened for speed. Savings are estimates, not measured:
 
+SQL Server now starts in the background (`.github/mssql.sh`, 2026-12-31) instead of as a service
+container. `build-and-test` on a pull request: 115 s (one run), against a median of 126 s over 10
+runs before. Container initialisation went from about 35 s to 19 s; the wait in front of the first
+SQL Server test cost 1 s. A broken container start and a failing SQL Server test each turned the
+job red.
+
 - Run both database translation slices in one step, keeping the passed/skipped assertions: about
   15-20 s per run, small effort.
 - NuGet cache in `setup-dotnet`: under 5 s (restore is 5 s). Never share a cache between protected
   and unprotected refs.
 - Skip the build job for docs-only changes: about 150 s per such run. The secret scan must still
-  run, and a skipped job must not leave a required check missing. Medium effort.
+  run, and a skipped job must not leave a required check missing. Medium effort. Tests read
+  README.md and BACKLOG.md, so changes to those two cannot be skipped.
 
 ### SBOM and license check: built, and the license verdict is advisory
 
