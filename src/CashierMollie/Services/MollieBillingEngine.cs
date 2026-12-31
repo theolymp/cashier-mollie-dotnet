@@ -367,10 +367,39 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         // active, and nothing registers it at Mollie again (it has an end date).
         if (!pastDue)
             subscription.Status = SubscriptionStatus.Cancelled;
-        await _db.SaveChangesAsync(ct);
+        await SaveCancellationAsync(subscription, ct);
 
         await _eventDispatcher.DispatchAsync(
             new SubscriptionCancelled<TKey>(subscription, subscription.OwnerId), ct);
+    }
+
+    /// <summary>
+    /// Saves a cancellation. The subscription sync can record the same stop between our call to
+    /// Mollie and this save; our end date then goes on top of it. Any other change still throws.
+    /// </summary>
+    private async Task SaveCancellationAsync(Subscription<TKey> subscription, CancellationToken ct)
+    {
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            var entry = _db.Entry(subscription);
+            var stored = await entry.GetDatabaseValuesAsync(ct);
+            if (stored?.GetValue<string>(nameof(Subscription<TKey>.Status)) != SubscriptionStatus.Cancelled
+                || stored.GetValue<string?>(nameof(Subscription<TKey>.MollieSubscriptionId))
+                    != subscription.MollieSubscriptionId)
+            {
+                throw;
+            }
+
+            DateTimeOffset? endsAt = subscription.EndsAt;
+            entry.OriginalValues.SetValues(stored);
+            entry.CurrentValues.SetValues(stored);
+            subscription.EndsAt = endsAt;
+            await _db.SaveChangesAsync(ct);
+        }
     }
 
     private async Task CancelAtMollieAsync(Subscription<TKey> subscription, CancellationToken ct)

@@ -293,7 +293,9 @@ public class CashierService<TKey> : ICashierService<TKey> where TKey : IEquatabl
     private async Task<Subscription<TKey>> GetCancellableSubscriptionOrThrow(IBillable<TKey> owner, string name, CancellationToken ct)
     {
         var sub = await GetSubscriptionOrThrow(owner, name, ct);
-        if (sub.Status is SubscriptionStatus.PastDue or SubscriptionStatus.Paused && !sub.EndsAt.HasValue)
+        // Pending too: its checkout is still open, and a payment after this cancel is reported.
+        if (sub.Status is SubscriptionStatus.PastDue or SubscriptionStatus.Paused or SubscriptionStatus.Pending
+            && !sub.EndsAt.HasValue)
             return sub;
         if (!sub.IsActive() && !sub.OnGracePeriod())
             throw new CashierException($"Subscription '{name}' is not active.");

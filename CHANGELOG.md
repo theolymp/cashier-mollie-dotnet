@@ -27,6 +27,7 @@ Not yet run against Mollie's test mode with this Mollie.Api version.
 ### Changed
 - `Payment.AmountRefunded` is a concurrency token (no schema change).
 - `RefundAsync` books the amount before it calls Mollie.
+- `ICashierService.CancelAsync` and `CancelImmediatelyAsync` accept a `Pending` subscription.
 - Cancelling a `Pending` subscription ends it at once; resuming an ended subscription throws a
   `CashierException`.
 - None of this has been run against Mollie's test mode.
