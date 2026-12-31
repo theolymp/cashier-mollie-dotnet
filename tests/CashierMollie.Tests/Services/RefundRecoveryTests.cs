@@ -71,12 +71,25 @@ public sealed class RefundRecoveryTests : IDisposable
     private readonly CashierMollieOptions _options = new() { Currency = "EUR", WebhookUrl = "https://example.test/hook" };
     private Dies _dies = Dies.Never;
     private Func<Task>? _whileSending;
+    private Func<Task>? _whileAskingStatus;
+    private Exception? _rejects;
     private int _creates;
 
     public RefundRecoveryTests()
     {
         _mollie.GetPaymentAsync(default!, default).ReturnsForAnyArgs(c => _fake.GetPaymentAsync(c.ArgAt<string>(0)));
         _mollie.ListRefundsAsync(default!, default).ReturnsForAnyArgs(c => _fake.ListRefundsAsync(c.ArgAt<string>(0)));
+        _mollie.GetRefundAsync(default!, default!, default).ReturnsForAnyArgs(async c =>
+        {
+            var found = await _fake.GetRefundAsync(c.ArgAt<string>(0), c.ArgAt<string>(1));
+            if (_whileAskingStatus is { } hook)
+            {
+                _whileAskingStatus = null;
+                await hook();
+            }
+
+            return found;
+        });
         _mollie.CreateRefundAsync(default!, default, default!, default, default, default).ReturnsForAnyArgs(async c =>
         {
             _creates++;
@@ -86,6 +99,8 @@ public sealed class RefundRecoveryTests : IDisposable
                 await hook();
             }
 
+            if (_rejects is { } rejection)
+                throw rejection;
             if (_dies == Dies.BeforeMollie)
                 throw new HttpRequestException("died before the request left");
             var made = await _fake.CreateRefundAsync(c.ArgAt<string>(0), c.ArgAt<decimal>(1), c.ArgAt<string>(2),
@@ -211,14 +226,16 @@ public sealed class RefundRecoveryTests : IDisposable
         _dies = Dies.BeforeMollie;
         await Assert.ThrowsAsync<RefundPendingException>(() => Refund(payment));
         _dies = Dies.Never;
-
-        // Too soon to tell a lost request from one on its way.
-        await Assert.ThrowsAsync<RefundPendingException>(() => Refund(payment));
-        Assert.Equal(1, _creates);
         await Later();
-        await Refund(payment);
 
-        await AssertPaidOnce(payment);
+        // Whether the request is still on its way cannot be known: it is not sent a second time.
+        await Assert.ThrowsAsync<RefundPendingException>(() => Refund(payment));
+        await Later(TimeSpan.FromDays(1));
+        Assert.Equal(0, await Resume());
+
+        Assert.Equal(1, _creates);
+        Assert.Empty(await _fake.ListRefundsAsync(payment.MolliePaymentId));
+        await _events.Received(1).DispatchAsync(Arg.Any<RefundUnresolved<string>>(), Arg.Any<CancellationToken>());
     }
 
     [Theory]
@@ -285,6 +302,196 @@ public sealed class RefundRecoveryTests : IDisposable
         Assert.Equal(1, _creates);
         await AssertPaidOnce(payment);
         await _events.Received(1).DispatchAsync(Arg.Any<RefundInitiated<string>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ASenderFrozenPastTheKeyLifetime_DoesNotPayTwice()
+    {
+        var payment = await PaidPayment();
+        // Frozen between its send check and the request: meanwhile another instance resumes, hours
+        // later, and Mollie has dropped the Idempotency-Key when the request finally leaves.
+        _whileSending = async () =>
+        {
+            await Later(TimeSpan.FromHours(2));
+            await Resume();
+            _fake.ForgetIdempotencyKeys();
+        };
+
+        await Refund(payment);
+
+        Assert.Equal(1, _creates);
+        await AssertPaidOnce(payment);
+    }
+
+    public static TheoryData<Exception> NothingProcessed => new()
+    {
+        new FakeMollieException("slow down", 429),
+        new FakeMollieException("unauthorized", 401),
+        new HttpRequestException(HttpRequestError.ConnectionError),
+        new HttpRequestException(HttpRequestError.NameResolutionError),
+    };
+
+    [Theory]
+    [MemberData(nameof(NothingProcessed), DisableDiscoveryEnumeration = true)]
+    public async Task ACallThatCertainlyDidNothing_IsSentLater(Exception rejection)
+    {
+        var payment = await PaidPayment();
+        _rejects = rejection;
+        await Assert.ThrowsAsync<RefundPendingException>(() => Refund(payment));
+        _rejects = null;
+        await Later();
+
+        Assert.Equal(1, await Resume());
+
+        Assert.Equal(2, _creates);
+        await AssertPaidOnce(payment);
+    }
+
+    // ── Giving a request up ──
+
+    private async Task<Payment<string>> ReportedRequest()
+    {
+        var payment = await PaidPayment();
+        _dies = Dies.BeforeMollie;
+        await Assert.ThrowsAsync<RefundPendingException>(() => Refund(payment));
+        _dies = Dies.Never;
+        await Later(TimeSpan.FromDays(2));
+        await Resume();
+        return payment;
+    }
+
+    private async Task<Refund<string>?> Discard(Payment<string> payment, string key = "order-1")
+    {
+        using var db = Db();
+        return await Service(db).DiscardPendingAsync(payment, key);
+    }
+
+    [Fact]
+    public async Task ADiscardedRefund_IsReleased_AndItsKeyNeverPaysAgain()
+    {
+        var payment = await ReportedRequest();
+
+        Assert.Null(await Discard(payment));
+        Assert.Null(await Discard(payment));
+
+        using (var db = Db())
+            Assert.Equal(0m, (await db.Payments.SingleAsync()).AmountRefunded);
+        await Assert.ThrowsAsync<RefundConflictException>(() => Refund(payment));
+        await Later();
+        Assert.Equal(0, await Resume());
+        Assert.Equal(1, _creates);
+
+        await Refund(payment, "order-1-again");
+
+        Assert.Single(await _fake.ListRefundsAsync(payment.MolliePaymentId));
+        using var read = Db();
+        Assert.Equal(4m, (await read.Payments.SingleAsync()).AmountRefunded);
+    }
+
+    [Fact]
+    public async Task ARequestNotReportedYet_CannotBeDiscarded()
+    {
+        var payment = await PaidPayment();
+        _dies = Dies.BeforeMollie;
+        await Assert.ThrowsAsync<RefundPendingException>(() => Refund(payment));
+
+        await Assert.ThrowsAsync<CashierException>(() => Discard(payment));
+
+        using var db = Db();
+        Assert.Equal(4m, (await db.Payments.SingleAsync()).AmountRefunded);
+    }
+
+    [Fact]
+    public async Task Discarding_ARefundMollieHas_RecordsItInstead()
+    {
+        var payment = await ReportedRequest();
+        using (var db = Db())
+        {
+            var request = await db.RefundRequests.SingleAsync();
+            await _fake.CreateRefundAsync(payment.MolliePaymentId, 4m, "EUR", null,
+                new Dictionary<string, string> { ["cashier_refund"] = request.Reference });
+        }
+
+        Assert.NotNull(await Discard(payment));
+
+        await AssertPaidOnce(payment);
+    }
+
+    [Fact]
+    public async Task ASendThatArrivesAfterItsRequestWasDiscarded_IsBookedAgain()
+    {
+        var payment = await PaidPayment();
+        _whileSending = async () =>
+        {
+            await Later(TimeSpan.FromDays(2));
+            await Resume();
+            Assert.Null(await Discard(payment));
+        };
+
+        await Refund(payment);
+
+        await AssertPaidOnce(payment);
+    }
+
+    // ── A recorded refund that fails afterwards ──
+
+    private async Task FailAtMollie(Payment<string> payment, string status = "failed")
+    {
+        (await _fake.ListRefundsAsync(payment.MolliePaymentId))[0].Status = status;
+        (await _fake.GetPaymentAsync(payment.MolliePaymentId)).AmountRefunded = null;
+    }
+
+    private async Task AssertReleasedOnce(string status)
+    {
+        using var db = Db();
+        Assert.Equal(0m, (await db.Payments.SingleAsync()).AmountRefunded);
+        Assert.Equal(status, (await db.Refunds.SingleAsync()).Status);
+        await _events.Received(1).DispatchAsync(Arg.Any<RefundFailed<string>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("failed")]
+    [InlineData("canceled")]
+    public async Task ARefundThatFailsAfterItWasRecorded_IsReleasedByTheJob(string status)
+    {
+        var payment = await PaidPayment();
+        await Refund(payment);
+        await FailAtMollie(payment, status);
+
+        await Resume();
+        await Resume();
+
+        await AssertReleasedOnce(status);
+    }
+
+    [Fact]
+    public async Task TwoInstancesSeeingTheFailure_ReleaseItOnce()
+    {
+        var payment = await PaidPayment();
+        await Refund(payment);
+        await FailAtMollie(payment);
+        _whileAskingStatus = async () => await Resume();
+
+        await Resume();
+
+        await AssertReleasedOnce("failed");
+    }
+
+    [Fact]
+    public async Task TheWebhook_ReleasesAFailedRefund()
+    {
+        var payment = await PaidPayment();
+        await Refund(payment);
+        await FailAtMollie(payment);
+        using var db = Db();
+        var webhook = new WebhookService<string>(db, _mollie, _events, Options.Create(_options),
+            NullLogger<WebhookService<string>>.Instance);
+
+        await webhook.HandlePaymentAsync(payment.MolliePaymentId);
+
+        await AssertReleasedOnce("failed");
+        await _events.DidNotReceive().DispatchAsync(Arg.Any<ExternalRefundReceived<string>>(),
+            Arg.Any<CancellationToken>());
     }
 
     // ── Parallel instances ──
@@ -406,23 +613,6 @@ public sealed class RefundRecoveryTests : IDisposable
         using var db = Db();
         Assert.Empty(await db.RefundRequests.ToListAsync());
         Assert.Equal(0m, (await db.Payments.SingleAsync()).AmountRefunded);
-    }
-
-    [Fact]
-    public async Task ARefusalOfARepeat_KeepsTheRequest()
-    {
-        var payment = await PaidPayment();
-        _dies = Dies.BeforeMollie;
-        await Assert.ThrowsAsync<RefundPendingException>(() => Refund(payment));
-        _dies = Dies.Never;
-        _fake.SetPaymentStatus(payment.MolliePaymentId, "open");
-        await Later();
-
-        await Assert.ThrowsAsync<RefundPendingException>(() => Refund(payment));
-
-        using var db = Db();
-        Assert.Single(await db.RefundRequests.ToListAsync());
-        Assert.Equal(4m, (await db.Payments.SingleAsync()).AmountRefunded);
     }
 
     [Fact]

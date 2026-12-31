@@ -373,11 +373,14 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         // A past_due subscription stays past_due: the outstanding amount is still owed and payable
         // through PayOutstandingAsync. Once it is paid the subscription becomes cancelled, not
         // active, and nothing registers it at Mollie again (it has an end date).
+        bool toldBySync = false;
         if (!pastDue)
             subscription.Status = SubscriptionStatus.Cancelled;
         try
         {
-            await SaveWithRefundsAsync(refunds, () => SaveCancellationAsync(subscription, ct), ct);
+            // Kept across a repeated save: what the sync has told once stays told.
+            await SaveWithRefundsAsync(refunds,
+                async () => toldBySync |= await SaveCancellationAsync(subscription, ct), ct);
         }
         catch when (refunds?.Shares.Count > 0)
         {
@@ -389,19 +392,24 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             throw;
         }
 
-        await _eventDispatcher.DispatchAsync(
-            new SubscriptionCancelled<TKey>(subscription, subscription.OwnerId), ct);
+        if (!toldBySync)
+        {
+            await _eventDispatcher.DispatchAsync(
+                new SubscriptionCancelled<TKey>(subscription, subscription.OwnerId), ct);
+        }
     }
 
     /// <summary>
     /// Saves a cancellation. The subscription sync can record the same stop between our call to
     /// Mollie and this save; our end date then goes on top of it. Any other change throws.
+    /// True if the sync's stored event already says what ours would: the same end date.
     /// </summary>
-    private async Task SaveCancellationAsync(Subscription<TKey> subscription, CancellationToken ct)
+    private async Task<bool> SaveCancellationAsync(Subscription<TKey> subscription, CancellationToken ct)
     {
         try
         {
             await _db.SaveChangesAsync(ct);
+            return false;
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -425,8 +433,11 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             DateTimeOffset? endsAt = subscription.EndsAt;
             entry.OriginalValues.SetValues(stored);
             entry.CurrentValues.SetValues(stored);
+            bool sameEnd = subscription.EndsAt is { } theirs && endsAt is { } ours
+                && (theirs - ours).Duration() < TimeSpan.FromSeconds(1);
             subscription.EndsAt = endsAt;
             await _db.SaveChangesAsync(ct);
+            return sameEnd;
         }
     }
 

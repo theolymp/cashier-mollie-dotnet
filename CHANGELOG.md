@@ -9,15 +9,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 Not yet run against Mollie's test mode with this Mollie.Api version.
 
 ### Changed (crash-safe refunds)
-- **Schema:** new table `cashier_refund_requests`. Add a migration; no existing table or row changes.
-- **Breaking:** `IRefundService.RefundAsync` and `RefundCompletelyAsync` take an idempotency key, and
-  the interface has `ResumePendingAsync`. `IMollieClientService.CreateRefundAsync` takes `metadata`,
-  and `ListRefundsAsync` is new.
-- A process that stops in the middle of a refund no longer loses it or pays it twice: the request is
-  stored first and found again by its metadata at Mollie. `RefundRecoveryBackgroundService` (on by
-  default) finishes open ones.
+- **Migration required:** new table `cashier_refund_requests`. Add a migration before you deploy;
+  no existing column or row changes. (`Refund.Status` is now a concurrency token, which needs no DDL.)
+- **Breaking:** `IRefundService.RefundAsync` and `RefundCompletelyAsync` require an idempotency key
+  as their second argument. The interface also has `ResumePendingAsync` and `DiscardPendingAsync`.
+  `IMollieClientService.CreateRefundAsync` takes `metadata`, and `ListRefundsAsync` is new.
+- A process that stops in the middle of a refund no longer loses its record or pays it twice: the
+  request is stored first, sent at most once and found again by its metadata at Mollie.
+  `RefundRecoveryBackgroundService` (on by default) records what Mollie holds. A request that Mollie
+  does not list after a day is reported and needs a person.
+- A recorded refund that later fails or is canceled releases its booking (`RefundFailed<TKey>`).
 - A refund with an unclear outcome now stays booked and throws `RefundPendingException`; it is no
   longer taken back.
+- `SubscriptionCancelled` is no longer dispatched twice when the subscription sync records an
+  ordinary cancellation first. An immediate one can still arrive twice.
 - New events `RefundFailed<TKey>` and `RefundUnresolved<TKey>`; `EarlyEndResult` and `UpgradeResult`
   have `PendingGross`.
 
