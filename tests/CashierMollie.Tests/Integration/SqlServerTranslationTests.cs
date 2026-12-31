@@ -29,7 +29,7 @@ public class SqlServerTranslationTests
     /// </summary>
     [RequiresSqlServerFact]
     public async Task Harness_ReallyUsesSqlServer()
-    {
+    { Assert.Fail("sabotage");
         await using var db = await SqlServerTestServer.CreateAsync<string>();
         await using var ctx = db.NewContext();
 
