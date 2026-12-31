@@ -73,6 +73,11 @@ Recorded refunds in `queued`, `pending` or `processing` are asked for by id. `Re
 concurrency token, so only one instance releases the booking of a failed one. Only refunds with a
 request row are checked: older rows may have been corrected by hand.
 
+The webhook reads Mollie again after the local payment when the payment has requests: an answer from
+before a release, set against a payment from after it, would look like a refund made elsewhere. A
+discarded request that was paid is booked up to what Mollie lists, not added to the stored amount,
+which the webhook may already have raised.
+
 ## Rejected
 
 - Resending after an unknown outcome, even with the metadata lookup first: the lookup says nothing

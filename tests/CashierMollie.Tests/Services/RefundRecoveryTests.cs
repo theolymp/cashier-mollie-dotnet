@@ -73,6 +73,31 @@ public sealed class RefundRecoveryTests : IDisposable
     private Func<Task>? _whileSending;
     private Func<Task>? _whileAskingStatus;
     private Exception? _rejects;
+    private Func<Task>? _afterSending;
+
+    /// <summary>Runs something else right before the first save that matches.</summary>
+    private sealed class Meanwhile(Func<DbContext, bool> at, Func<Task> run) : SaveChangesInterceptor
+    {
+        private bool _done;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (!_done && at(eventData.Context!))
+            {
+                _done = true;
+                await run();
+            }
+
+            return result;
+        }
+    }
+
+    private static bool ChangesARefund(DbContext db) =>
+        db.ChangeTracker.Entries<Refund<string>>().Any(e => e.State == EntityState.Modified);
+
+    private WebhookService<string> Webhook(CashierDbContext<string> db) =>
+        new(db, _mollie, _events, Options.Create(_options), NullLogger<WebhookService<string>>.Instance);
     private int _creates;
 
     public RefundRecoveryTests()
@@ -105,6 +130,12 @@ public sealed class RefundRecoveryTests : IDisposable
                 throw new HttpRequestException("died before the request left");
             var made = await _fake.CreateRefundAsync(c.ArgAt<string>(0), c.ArgAt<decimal>(1), c.ArgAt<string>(2),
                 c.ArgAt<string?>(3), c.ArgAt<IReadOnlyDictionary<string, string>?>(4));
+            if (_afterSending is { } then)
+            {
+                _afterSending = null;
+                await then();
+            }
+
             if (_dies == Dies.AfterMollie)
                 throw new HttpRequestException("died before the answer arrived");
             return made;
@@ -492,6 +523,84 @@ public sealed class RefundRecoveryTests : IDisposable
         await AssertReleasedOnce("failed");
         await _events.DidNotReceive().DispatchAsync(Arg.Any<ExternalRefundReceived<string>>(),
             Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ALostRelease_DoesNotReportTheFailureAgain()
+    {
+        var payment = await PaidPayment();
+        await Refund(payment);
+        await FailAtMollie(payment);
+        using var db = Db(new Meanwhile(ChangesARefund, async () => await Resume()));
+
+        await Webhook(db).HandlePaymentAsync(payment.MolliePaymentId);
+
+        await AssertReleasedOnce("failed");
+    }
+
+    [Fact]
+    public async Task AReleaseDuringTheWebhook_IsNotBookedBackAsAnOutsideRefund()
+    {
+        var payment = await PaidPayment();
+        await Refund(payment);
+        var copy = typeof(object).GetMethod("MemberwiseClone",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        int reads = 0;
+        _mollie.GetPaymentAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async c =>
+        {
+            var answer = await _fake.GetPaymentAsync(c.ArgAt<string>(0));
+            if (++reads > 1)
+                return answer;
+            var stale = (Mollie.Api.Models.Payment.Response.PaymentResponse)copy.Invoke(answer, null)!;
+            await FailAtMollie(payment);
+            await Resume();
+            return stale;
+        });
+        using var db = Db();
+
+        await Webhook(db).HandlePaymentAsync(payment.MolliePaymentId);
+
+        await AssertReleasedOnce("failed");
+        await _events.DidNotReceive().DispatchAsync(Arg.Any<ExternalRefundReceived<string>>(),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ADiscardedRefundTheWebhookAlreadyBooked_IsNotBookedTwice()
+    {
+        var payment = await PaidPayment();
+        _whileSending = async () =>
+        {
+            await Later(TimeSpan.FromDays(2));
+            await Resume();
+            Assert.Null(await Discard(payment));
+        };
+        _afterSending = async () =>
+        {
+            using var db = Db();
+            await Webhook(db).HandlePaymentAsync(payment.MolliePaymentId);
+        };
+
+        await Refund(payment);
+
+        await AssertPaidOnce(payment);
+    }
+
+    [Fact]
+    public async Task AReleaseThatDiesBeforeItsSave_LeavesNothingForALaterSave()
+    {
+        var payment = await PaidPayment();
+        await Refund(payment);
+        await FailAtMollie(payment);
+        using var db = Db(new Death(ChangesARefund));
+
+        await Assert.ThrowsAsync<Died>(() => Service(db).ResumePendingAsync());
+        await db.SaveChangesAsync();
+
+        using var read = Db();
+        Assert.Equal("pending", (await read.Refunds.SingleAsync()).Status);
+        Assert.Equal(4m, (await read.Payments.SingleAsync()).AmountRefunded);
+        Assert.Empty(await read.OutboxEvents.Where(e => e.DedupKey.StartsWith("RefundFailed:")).ToListAsync());
     }
 
     // ── Parallel instances ──

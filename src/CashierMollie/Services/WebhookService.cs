@@ -150,10 +150,15 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         if (localPayment == null)
             return; // Unknown payment, ignore
 
-        // A refund of ours that failed since releases its booking first; then Mollie is read again,
-        // so that the comparison below sees both sides after it.
-        if (await RefundRequests.SyncStatusesAsync(_db, _mollieClient, Outbox, _logger, localPayment.Id, ct))
+        // A refund of ours that failed since releases its booking, here or at the same time in the
+        // background job. Mollie is read again after the local payment, so that the comparison below
+        // does not set an answer from before a release against a payment from after it.
+        if (await _db.RefundRequests.AnyAsync(r => r.PaymentId == localPayment.Id, ct))
+        {
+            await RefundRequests.SyncStatusesAsync(_db, _mollieClient, Outbox, _logger, localPayment.Id, ct);
+            await _db.Entry(localPayment).ReloadAsync(ct);
             molliePayment = await _mollieClient.GetPaymentAsync(molliePaymentId, ct);
+        }
 
         // Parse chargeback amount once (reused in idempotency check and processing)
         decimal? mollieChargebackAmount = molliePayment.AmountChargedBack != null

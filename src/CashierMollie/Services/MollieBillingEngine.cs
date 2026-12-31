@@ -380,7 +380,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         {
             // Kept across a repeated save: what the sync has told once stays told.
             await SaveWithRefundsAsync(refunds,
-                async () => toldBySync |= await SaveCancellationAsync(subscription, ct), ct);
+                () => SaveCancellationAsync(subscription, () => toldBySync = true, ct), ct);
         }
         catch when (refunds?.Shares.Count > 0)
         {
@@ -402,14 +402,15 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     /// <summary>
     /// Saves a cancellation. The subscription sync can record the same stop between our call to
     /// Mollie and this save; our end date then goes on top of it. Any other change throws.
-    /// True if the sync's stored event already says what ours would: the same end date.
+    /// <paramref name="toldBySync"/> is called if the sync's stored event already says what ours
+    /// would: the same end date.
     /// </summary>
-    private async Task<bool> SaveCancellationAsync(Subscription<TKey> subscription, CancellationToken ct)
+    private async Task SaveCancellationAsync(Subscription<TKey> subscription, Action toldBySync,
+        CancellationToken ct)
     {
         try
         {
             await _db.SaveChangesAsync(ct);
-            return false;
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -436,8 +437,10 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             bool sameEnd = subscription.EndsAt is { } theirs && endsAt is { } ours
                 && (theirs - ours).Duration() < TimeSpan.FromSeconds(1);
             subscription.EndsAt = endsAt;
+            // Before the save: if it fails and is repeated, the repeat no longer sees the sync.
+            if (sameEnd)
+                toldBySync();
             await _db.SaveChangesAsync(ct);
-            return sameEnd;
         }
     }
 

@@ -190,6 +190,8 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
             }
             catch (DbUpdateConcurrencyException ex)
             {
+                // Left as modified, the payment would fail a later save on this context.
+                await _db.Entry(row).ReloadAsync(ct);
                 throw Pending(request, "The refund or its payment changed meanwhile", ex);
             }
 
@@ -505,7 +507,7 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
             if (request.DiscardedAt is not null && !notPaid)
             {
                 await _db.Entry(payment).ReloadAsync(none);
-                payment.AmountRefunded = Math.Min(payment.Amount, payment.AmountRefunded + request.Amount);
+                payment.AmountRefunded = await BookedWithAsync(request, payment, response);
                 LogDiscardedButPaid(request.IdempotencyKey, request.PaymentId);
             }
 
@@ -555,6 +557,31 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
 
             await PaymentEvents.DispatchAfterChargeAsync(outbox, _logger, payment.MolliePaymentId, none);
             return refund;
+        }
+    }
+
+    /// <summary>
+    /// The refunded amount of a payment once a discarded request turns out to be paid. The webhook
+    /// may have booked that refund already, as one made elsewhere, so it is not simply added.
+    /// </summary>
+    private async Task<decimal> BookedWithAsync(RefundRequest<TKey> request, Payment<TKey> payment,
+        RefundResponse response)
+    {
+        var none = CancellationToken.None;
+        try
+        {
+            var listed = (await _mollieClient.ListRefundsAsync(payment.MolliePaymentId, none)).ToList();
+            decimal total = request.Amount
+                + listed.Where(r => r.Id != response.Id && r.Status is not ("failed" or "canceled"))
+                    .Sum(r => r.Amount.Value)
+                + await RefundRequests.UnlistedAsync(_db, payment.Id, listed, none);
+            return Math.Max(payment.AmountRefunded, Math.Min(payment.Amount, total));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Rather too much booked than too little: the money is gone.
+            LogListForBookingFailed(request.IdempotencyKey, ex);
+            return Math.Min(payment.Amount, payment.AmountRefunded + request.Amount);
         }
     }
 
@@ -617,6 +644,10 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
     [LoggerMessage(Level = LogLevel.Error,
         Message = "Refund {Key} on payment {PaymentId} was discarded but Mollie made it; it is recorded and booked again")]
     private partial void LogDiscardedButPaid(string key, long paymentId);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Listing refunds to book discarded refund {Key} failed; its amount is added as it is")]
+    private partial void LogListForBookingFailed(string key, Exception exception);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Reporting refund {Key} as unresolved failed")]
     private partial void LogReportFailed(string key, Exception exception);
@@ -684,9 +715,9 @@ internal static class RefundRequests
     /// <summary>
     /// Asks Mollie about recorded refunds that were not final, and releases the booking of one that
     /// failed or was canceled. Only refunds this library requested: older rows may have been
-    /// corrected by hand. True if a booking was released.
+    /// corrected by hand.
     /// </summary>
-    public static async Task<bool> SyncStatusesAsync<TKey>(CashierDbContext<TKey> db, IMollieClientService mollie,
+    public static async Task SyncStatusesAsync<TKey>(CashierDbContext<TKey> db, IMollieClientService mollie,
         OutboxService<TKey> outbox, ILogger logger, long? paymentId, CancellationToken ct)
         where TKey : IEquatable<TKey>
     {
@@ -695,7 +726,6 @@ internal static class RefundRequests
                 && (paymentId == null || r.PaymentId == paymentId)
                 && db.RefundRequests.Any(q => q.MollieRefundId == r.MollieRefundId))
             .ToListAsync(ct);
-        bool released = false;
         foreach (var refund in open)
         {
             ct.ThrowIfCancellationRequested();
@@ -723,45 +753,59 @@ internal static class RefundRequests
                 continue;
             }
 
-            refund.Status = status;
             bool failed = status is "failed" or "canceled";
-            OutboxEvent[] added = [];
+            // Loaded before anything changes, so that a failure here leaves nothing behind.
+            var request = failed
+                ? await db.RefundRequests.AsNoTracking()
+                    .FirstAsync(q => q.MollieRefundId == refund.MollieRefundId, ct)
+                : null;
+            int mark = outbox.RecordedCount;
+            bool saved = false;
             try
             {
-                if (failed)
+                refund.Status = status;
+                if (request is not null)
                 {
-                    var request = await db.RefundRequests.AsNoTracking()
-                        .FirstAsync(q => q.MollieRefundId == refund.MollieRefundId, ct);
                     payment.AmountRefunded = Math.Max(0m, payment.AmountRefunded - refund.Amount);
                     await outbox.RecordAsync(new RefundFailed<TKey>(payment, request.IdempotencyKey, refund.Amount,
                             refund.Currency, status, payment.OwnerId),
                         $"RefundFailed:{request.Reference}", ct, withStateSave: true);
                 }
 
-                added = [.. db.ChangeTracker.Entries<OutboxEvent>()
-                    .Where(e => e.State == EntityState.Added).Select(e => e.Entity)];
                 await db.SaveChangesAsync(ct);
+                saved = true;
             }
             catch (DbUpdateException ex)
             {
                 // Changed meanwhile: the next pass or webhook looks again.
-                foreach (var entity in added)
-                    db.Entry(entity).State = EntityState.Detached;
+                RefundSyncLog.Failed(logger, refund.MollieRefundId, ex);
+            }
+            finally
+            {
+                if (!saved)
+                {
+                    // Nothing of an unsaved release may reach a later save, or be reported.
+                    outbox.DropRecordedSince(mark);
+                    var entry = db.Entry(refund);
+                    entry.CurrentValues.SetValues(entry.OriginalValues);
+                    entry.State = EntityState.Unchanged;
+                    Unbook(db, payment);
+                }
+            }
+
+            if (!saved)
+            {
                 await db.Entry(refund).ReloadAsync(ct);
                 await db.Entry(payment).ReloadAsync(ct);
-                RefundSyncLog.Failed(logger, refund.MollieRefundId, ex);
                 continue;
             }
 
             if (failed)
             {
-                released = true;
                 await PaymentEvents.DispatchAfterChargeAsync(outbox, logger, payment.MolliePaymentId,
                     CancellationToken.None);
             }
         }
-
-        return released;
     }
 }
 
