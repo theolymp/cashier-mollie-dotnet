@@ -787,7 +787,8 @@ payment shows more refunded at Mollie than can be told apart) or the request is 
 and Mollie lists no such refund. The amount stays booked. Check the Mollie dashboard; if the refund
 was not made, delete that row from `cashier_refund_requests` and subtract its amount from
 `Payment.AmountRefunded`. `RefundFailed<TKey>` reports a refund the recovery found `failed` or
-`canceled`; its booking is released.
+`canceled`, or one Mollie refused when the job sent it; its booking is released. A reported request
+is only looked for afterwards, never sent again.
 
 The refunds of `CancelImmediatelyWithRefundAsync` and of an upgrade are stored in the same save as
 the end of the old subscription. What is not confirmed yet is reported as `PendingGross`, not as
@@ -1006,7 +1007,7 @@ the webhook found no local row for it.
 | `CreditAdded<TKey>` | Credit was added to owner's balance |
 | `CreditApplied<TKey>` | Credit was consumed from owner's balance |
 | `RefundInitiated<TKey>` | A refund was initiated |
-| `RefundFailed<TKey>` | The recovery found a refund `failed` or `canceled` at Mollie; its booking is released |
+| `RefundFailed<TKey>` | The recovery found a refund `failed` or `canceled` at Mollie, or Mollie refused it when the job sent it; its booking is released |
 | `RefundUnresolved<TKey>` | A stored refund cannot be finished without risking a second payout; see [Refunds](#refunds) |
 | `ChargebackReceived<TKey>` | A chargeback was received |
 | `ExternalRefundReceived<TKey>` | A refund made outside `IRefundService`, for example in the Mollie dashboard; carries only the newly refunded amount. No subscription is changed |

@@ -258,7 +258,7 @@ public record SubscriptionStoppedAtMollie<TKey>(Subscription<TKey> Subscription,
 /// <param name="IdempotencyKey">The key of the failed refund.</param>
 /// <param name="Amount">Its gross amount.</param>
 /// <param name="Currency">Its currency.</param>
-/// <param name="Status">Mollie's refund status.</param>
+/// <param name="Status">Mollie's refund status, or <c>refused</c> when Mollie refused the recovery job.</param>
 /// <param name="OwnerId">The billable owner.</param>
 public record RefundFailed<TKey>(Payment<TKey> Payment, string IdempotencyKey, decimal Amount, string Currency,
     string Status, TKey OwnerId) where TKey : IEquatable<TKey>;

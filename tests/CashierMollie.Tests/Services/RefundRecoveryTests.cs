@@ -435,6 +435,132 @@ public sealed class RefundRecoveryTests : IDisposable
         await Assert.ThrowsAsync<ArgumentException>(() => Refund(payment, key: "cashier:mine"));
     }
 
+    // ── Races and failed saves ──
+
+    [Fact]
+    public async Task ARequestRemovedWhileTheJobRuns_IsNotSent()
+    {
+        var first = await PaidPayment();
+        var second = await PaidPayment();
+        await Assert.ThrowsAnyAsync<Exception>(() => Refund(first, interceptors: new Death(Claims)));
+        await Assert.ThrowsAnyAsync<Exception>(() => Refund(second, interceptors: new Death(Claims)));
+        await Later();
+        _whileSending = async () =>
+        {
+            using var db = Db();
+            db.RefundRequests.Remove(await db.RefundRequests.SingleAsync(r => r.PaymentId == second.Id));
+            await db.SaveChangesAsync();
+        };
+
+        await Resume();
+
+        Assert.Equal(1, _creates);
+        Assert.Empty(await _fake.ListRefundsAsync(second.MolliePaymentId));
+    }
+
+    [Fact]
+    public async Task AReportedRequest_IsNeverSentAgain()
+    {
+        var payment = await PaidPayment();
+        _dies = Dies.BeforeMollie;
+        await Assert.ThrowsAsync<RefundPendingException>(() => Refund(payment));
+        _dies = Dies.Never;
+        await _fake.CreateRefundAsync(payment.MolliePaymentId, 4m, "EUR"); // in the dashboard
+        await Later();
+        await Resume();
+        using (var db = Db()) // the webhook books the dashboard refund
+        {
+            (await db.Payments.SingleAsync()).AmountRefunded += 4m;
+            await db.SaveChangesAsync();
+        }
+
+        await Later();
+        await Resume();
+
+        Assert.Equal(1, _creates);
+    }
+
+    [Fact]
+    public async Task ARefusalOfTheFirstSendByTheJob_IsReported()
+    {
+        var payment = await PaidPayment();
+        await Assert.ThrowsAnyAsync<Exception>(() => Refund(payment, interceptors: new Death(Claims)));
+        _fake.SetPaymentStatus(payment.MolliePaymentId, "open");
+        await Later();
+
+        await Resume();
+
+        using var db = Db();
+        Assert.Empty(await db.RefundRequests.ToListAsync());
+        Assert.Equal(0m, (await db.Payments.SingleAsync()).AmountRefunded);
+        Assert.Contains(await db.OutboxEvents.ToListAsync(), e => e.DedupKey.StartsWith("RefundFailed:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ARefusalThatCannotBeStored_IsReportedAsPending()
+    {
+        var payment = await PaidPayment();
+        _fake.SetPaymentStatus(payment.MolliePaymentId, "open");
+
+        await Assert.ThrowsAsync<RefundPendingException>(() => Refund(payment,
+            interceptors: new Death(c => c.ChangeTracker.Entries<RefundRequest<string>>()
+                .Any(e => e.State == EntityState.Deleted))));
+    }
+
+    [Fact]
+    public async Task AFailedCreate_LeavesNothingForALaterSave()
+    {
+        var payment = await PaidPayment();
+        using var db = Db(new Death(Adds<RefundRequest<string>>));
+        var row = await db.Payments.SingleAsync();
+        await Assert.ThrowsAnyAsync<Exception>(() => Service(db).RefundAsync(row, "order-1", 4m));
+
+        await db.SaveChangesAsync();
+
+        using var check = Db();
+        Assert.Empty(await check.RefundRequests.ToListAsync());
+        Assert.Equal(0m, (await check.Payments.SingleAsync()).AmountRefunded);
+    }
+
+    [Fact]
+    public async Task EarlyEnd_AFailedSave_LeavesNoEndForALaterSave()
+    {
+        var (subscription, _) = await PaidSubscription();
+        using var db = Db(new Death(Adds<RefundRequest<string>>));
+        var tracked = await db.Subscriptions.SingleAsync(s => s.Id == subscription.Id);
+        await Assert.ThrowsAnyAsync<Exception>(() => Engine(db).CancelImmediatelyWithRefundAsync(tracked));
+
+        await db.SaveChangesAsync();
+
+        using var check = Db();
+        var stored = await check.Subscriptions.SingleAsync();
+        Assert.Equal(SubscriptionStatus.Active, stored.Status);
+        Assert.Null(stored.EndsAt);
+    }
+
+    [Fact]
+    public async Task EarlyEnd_RepeatedAfterMollieAlreadyStopped_Completes()
+    {
+        var (subscription, payment) = await PaidSubscription();
+        var customer = await _fake.CreateCustomerAsync("u1");
+        _fake.AddMandate(customer.Id);
+        var registered = await _fake.CreateSubscriptionAsync(customer.Id, 11.89m, "EUR", "1 month", "pro",
+            "https://example.test/hook");
+        using (var db = Db())
+        {
+            var row = await db.Subscriptions.SingleAsync();
+            row.MollieCustomerId = customer.Id;
+            row.MollieSubscriptionId = registered.Id;
+            await db.SaveChangesAsync();
+        }
+
+        await _fake.CancelSubscriptionAsync(customer.Id, registered.Id); // the run that died
+
+        var result = await EndEarly(subscription.Id);
+
+        await AssertPaidOnce(payment, result.RefundedGross);
+    }
+
     // ── The refunds the engine makes itself ──
 
     private MollieBillingEngine<string> Engine(CashierDbContext<string> db) =>

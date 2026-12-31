@@ -371,7 +371,8 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             localPayment.AmountRefunded = total;
             await Outbox.RecordAsync(new ExternalRefundReceived<TKey>(localPayment, newRefund,
                     localPayment.Currency, localPayment.OwnerId),
-                FormattableString.Invariant($"ExternalRefundReceived:{localPayment.Id}:{total}"), ct,
+                // Mollie's own total: the sum with the open requests can repeat after one is withdrawn.
+                FormattableString.Invariant($"ExternalRefundReceived:{localPayment.Id}:{mollieRefundedAmount.Value}"), ct,
                 withStateSave: true);
             // AmountRefunded is a concurrency token: a refund booked meanwhile fails this save,
             // and Mollie repeats the webhook.

@@ -75,7 +75,12 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
 
         try
         {
-            return await CompleteAsync(request, row, ct);
+            return await CompleteAsync(request, row, inJob: false, ct);
+        }
+        catch
+        {
+            Forget(request, row);
+            throw;
         }
         finally
         {
@@ -110,15 +115,20 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
             try
             {
                 await _db.Entry(request).ReloadAsync(ct);
-                await CompleteAsync(request, payment, ct);
+                // Removed since the list was read: refused, or deleted by a person.
+                if (_db.Entry(request).State == EntityState.Detached)
+                    continue;
+                await CompleteAsync(request, payment, inJob: true, ct);
                 completed++;
             }
             catch (RefundPendingException ex)
             {
+                Forget(request, payment);
                 LogStillPending(request.IdempotencyKey, request.PaymentId, ex);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
+                Forget(request, payment);
                 LogResumeFailed(request.IdempotencyKey, request.PaymentId, ex);
             }
         }
@@ -140,9 +150,35 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
     {
         var request = await _db.RefundRequests
             .FirstOrDefaultAsync(r => r.PaymentId == paymentId && r.KeyHash == keyHash, ct);
-        if (request is not null)
-            await _db.Entry(request).ReloadAsync(ct);
-        return request;
+        if (request is null)
+            return null;
+        await _db.Entry(request).ReloadAsync(ct);
+        return _db.Entry(request).State == EntityState.Detached ? null : request;
+    }
+
+    /// <summary>
+    /// Drops what a failed step of this request left unsaved, so that no later save on this context
+    /// writes it. Only the database decides what a repeat finds.
+    /// </summary>
+    private void Forget(RefundRequest<TKey> request, Payment<TKey> payment)
+    {
+        foreach (var added in _db.ChangeTracker.Entries<Refund<TKey>>()
+                     .Where(e => e.State == EntityState.Added && e.Entity.PaymentId == payment.Id).ToList())
+        {
+            added.State = EntityState.Detached;
+        }
+
+        foreach (var added in _db.ChangeTracker.Entries<OutboxEvent>()
+                     .Where(e => e.State == EntityState.Added
+                         && e.Entity.DedupKey.EndsWith(request.Reference, StringComparison.Ordinal)).ToList())
+        {
+            added.State = EntityState.Detached;
+        }
+
+        var entry = _db.Entry(request);
+        if (entry.State is not (EntityState.Unchanged or EntityState.Detached))
+            entry.State = EntityState.Detached;
+        RefundRequests.Unbook(_db, payment);
     }
 
     /// <summary>Stores the request and books its amount on the payment in one save.</summary>
@@ -168,10 +204,12 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
             catch (DbUpdateConcurrencyException) when (attempt < 3)
             {
                 _db.Entry(request).State = EntityState.Detached;
+                RefundRequests.Unbook(_db, row);
                 await entry.ReloadAsync(ct);
             }
             catch (DbUpdateException ex) when (ex is not DbUpdateConcurrencyException)
             {
+                RefundRequests.Unbook(_db, row);
                 // The unique index: a concurrent call with this key stored its row first. Its
                 // booking counts; ours must not be saved by a later save.
                 _db.Entry(request).State = EntityState.Detached;
@@ -180,18 +218,24 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
                     throw;
                 return winner;
             }
+            catch
+            {
+                Forget(request, row);
+                throw;
+            }
         }
     }
 
     private async Task<Refund<TKey>> CompleteAsync(RefundRequest<TKey> request, Payment<TKey> payment,
-        CancellationToken ct)
+        bool inJob, CancellationToken ct)
     {
         if (request.MollieRefundId is { } recorded)
             return await _db.Refunds.SingleAsync(r => r.MollieRefundId == recorded, ct);
 
-        // Never sent: nothing can be at Mollie, send it.
-        if (request.SentAt is null)
-            return await SendAsync(request, payment, first: true, ct);
+        // Just stored and never sent: nothing can be at Mollie, send it. An older one is checked
+        // like a sent one, as a person may have refunded it by hand meanwhile.
+        if (request.SentAt is null && DateTimeOffset.UtcNow - request.CreatedAt < SendWithin)
+            return await SendAsync(request, payment, first: true, inJob, ct);
 
         List<RefundResponse> listed;
         decimal refundedAtMollie;
@@ -214,6 +258,10 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
         if (now - request.SentAt < ResendAfter)
             throw Pending(request, "The refund may still be in progress");
 
+        // Reported: a person may be acting on it, so it is only looked for from now on.
+        if (request.ReportedAt is not null)
+            throw Pending(request, "The refund was reported as unresolved and is not sent again");
+
         if (now - request.CreatedAt >= GiveUpAfter)
         {
             await ReportAsync(request, "Mollie lists no such refund a day after it was requested", ct);
@@ -229,11 +277,11 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
             throw Pending(request, "Sending the refund again could pay it twice");
         }
 
-        return await SendAsync(request, payment, first: false, ct);
+        return await SendAsync(request, payment, first: request.SentAt is null, inJob, ct);
     }
 
     private async Task<Refund<TKey>> SendAsync(RefundRequest<TKey> request, Payment<TKey> payment, bool first,
-        CancellationToken ct)
+        bool inJob, CancellationToken ct)
     {
         // Claimed before the call: of two instances only one saves, and only that one sends.
         var claimedAt = DateTimeOffset.UtcNow;
@@ -263,7 +311,9 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
         // Only the first send: a refusal of a repeat can be caused by the first one having paid.
         catch (Exception ex) when (first && ManagedBillingEngine<TKey>.IsRefusal(ex))
         {
-            await WithdrawAsync(request, payment);
+            // In the job nobody receives the exception, so the refusal is reported as an event.
+            if (!await WithdrawAsync(request, payment, report: inJob))
+                throw Pending(request, "Mollie refused the refund, but that could not be stored", ex);
             throw;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -276,19 +326,33 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
     }
 
     /// <summary>Mollie refused: removes the request and takes its booking back in one save.</summary>
-    private async Task WithdrawAsync(RefundRequest<TKey> request, Payment<TKey> payment)
+    private async Task<bool> WithdrawAsync(RefundRequest<TKey> request, Payment<TKey> payment, bool report)
     {
         try
         {
+            var outbox = new OutboxService<TKey>(_db, _dispatcher, _options.Outbox, _logger, TimeProvider.System);
             for (int attempt = 1; ; attempt++)
             {
                 await _db.Entry(payment).ReloadAsync(CancellationToken.None);
                 payment.AmountRefunded = Math.Max(0m, payment.AmountRefunded - request.Amount);
                 _db.RefundRequests.Remove(request);
+                if (report && attempt == 1)
+                {
+                    await outbox.RecordAsync(new RefundFailed<TKey>(payment, request.IdempotencyKey,
+                            request.Amount, request.Currency, "refused", payment.OwnerId),
+                        $"RefundFailed:{request.Reference}", CancellationToken.None, withStateSave: true);
+                }
+
                 try
                 {
                     await _db.SaveChangesAsync(CancellationToken.None);
-                    return;
+                    if (report)
+                    {
+                        await PaymentEvents.DispatchAfterChargeAsync(outbox, _logger, payment.MolliePaymentId,
+                            CancellationToken.None);
+                    }
+
+                    return true;
                 }
                 catch (DbUpdateConcurrencyException) when (attempt < 3)
                 {
@@ -300,6 +364,7 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
         {
             // The request stays; a resume sends it again and, if refused again, reports it.
             LogWithdrawFailed(payment.MolliePaymentId, request.Amount, ex);
+            return false;
         }
     }
 
@@ -462,6 +527,17 @@ internal static class RefundRequests
         db.RefundRequests.Add(request);
         payment.AmountRefunded += amount;
         return request;
+    }
+
+    /// <summary>Takes an unsaved booking off a tracked payment, without asking the database.</summary>
+    public static void Unbook<TKey>(CashierDbContext<TKey> db, Payment<TKey> payment) where TKey : IEquatable<TKey>
+    {
+        var entry = db.Entry(payment);
+        if (entry.State == EntityState.Detached)
+            return;
+        var refunded = entry.Property(p => p.AmountRefunded);
+        refunded.CurrentValue = refunded.OriginalValue;
+        refunded.IsModified = false;
     }
 
     /// <summary>The open amounts of a payment that are booked but not among Mollie's refunds.</summary>
