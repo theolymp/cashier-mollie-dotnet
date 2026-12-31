@@ -213,7 +213,13 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     public async Task CancelSubscriptionAsync(Subscription<TKey> subscription, bool immediately,
         CancellationToken ct = default)
     {
-        if (immediately)
+        if (subscription.Status == SubscriptionStatus.Pending)
+        {
+            // Never started: no access to run out, not even a trial.
+            subscription.EndsAt = DateTimeOffset.UtcNow;
+            subscription.TrialEndsAt = null;
+        }
+        else if (immediately)
         {
             subscription.EndsAt = DateTimeOffset.UtcNow;
         }
@@ -237,6 +243,9 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     public async Task ResumeSubscriptionAsync(Subscription<TKey> subscription,
         CancellationToken ct = default)
     {
+        if (subscription.IsEnded())
+            throw new CashierException($"Subscription {subscription.Id} has ended and cannot be resumed.");
+
         subscription.EndsAt = null;
         subscription.Status = SubscriptionStatus.Active;
         await _db.SaveChangesAsync(ct);

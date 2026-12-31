@@ -212,3 +212,40 @@ public record ChargeLookupFailed<TKey>(long OrderItemId, long SubscriptionId, st
 public record ChargeUnresolved<TKey>(long ChargeId, string IdempotencyKey, string MollieCustomerId,
     string Reference, decimal Amount, string Currency, string Reason, TKey OwnerId)
     where TKey : IEquatable<TKey>;
+
+/// <summary>
+/// Dispatched when the webhook finds more money refunded at Mollie than the library knows of: a
+/// refund made outside <see cref="Interfaces.IRefundService{TKey}"/>, for example in the Mollie
+/// dashboard. Once per amount: <paramref name="Amount"/> is only the part not reported before. The
+/// library changes no subscription; ending what the payment bought is your handler's job.
+/// </summary>
+/// <param name="Payment">The refunded payment.</param>
+/// <param name="Amount">The newly refunded amount.</param>
+/// <param name="Currency">Its currency.</param>
+/// <param name="OwnerId">The billable owner.</param>
+public record ExternalRefundReceived<TKey>(Payment<TKey> Payment, decimal Amount, string Currency, TKey OwnerId)
+    where TKey : IEquatable<TKey>;
+
+/// <summary>
+/// Dispatched when a first payment is paid although its subscription was cancelled while the
+/// checkout was open. No subscription starts. The money is taken and the library does not refund
+/// it: refund <paramref name="Payment"/> or give the customer what was paid for.
+/// <see cref="OrderPaymentPaid{TKey}"/> is dispatched for the same payment too.
+/// </summary>
+/// <param name="Payment">The paid first payment.</param>
+/// <param name="Subscription">The cancelled subscription.</param>
+/// <param name="OwnerId">The billable owner.</param>
+public record FirstPaymentPaidAfterCancellation<TKey>(Payment<TKey> Payment, Subscription<TKey> Subscription, TKey OwnerId)
+    where TKey : IEquatable<TKey>;
+
+/// <summary>
+/// Dispatched by the subscription sync (<see cref="SubscriptionSyncOptions"/>) when Mollie has
+/// stopped a subscription itself. <c>canceled</c> and <c>completed</c>: the local subscription is
+/// now cancelled and ends with the paid cycle. <c>suspended</c>: it is now <c>paused</c> (no access)
+/// until Mollie reports it active again.
+/// </summary>
+/// <param name="Subscription">The subscription, already updated.</param>
+/// <param name="MollieStatus">Mollie's status: <c>canceled</c>, <c>completed</c> or <c>suspended</c>.</param>
+/// <param name="OwnerId">The billable owner.</param>
+public record SubscriptionStoppedAtMollie<TKey>(Subscription<TKey> Subscription, string MollieStatus, TKey OwnerId)
+    where TKey : IEquatable<TKey>;

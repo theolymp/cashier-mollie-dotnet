@@ -149,7 +149,7 @@ public class CashierService<TKey> : ICashierService<TKey> where TKey : IEquatabl
     public async Task<bool> IsSubscribedAsync(IBillable<TKey> owner, string name, CancellationToken ct = default)
     {
         var sub = await GetSubscriptionAsync(owner, name, ct);
-        return sub?.IsActive() == true || sub?.OnGracePeriod() == true || sub?.OnTrial() == true;
+        return sub?.IsActive() == true || sub?.OnGracePeriod() == true || (sub?.OnTrial() == true && sub.Status != SubscriptionStatus.Paused);
     }
 
     /// <inheritdoc />
@@ -293,7 +293,7 @@ public class CashierService<TKey> : ICashierService<TKey> where TKey : IEquatabl
     private async Task<Subscription<TKey>> GetCancellableSubscriptionOrThrow(IBillable<TKey> owner, string name, CancellationToken ct)
     {
         var sub = await GetSubscriptionOrThrow(owner, name, ct);
-        if (sub.Status == SubscriptionStatus.PastDue && !sub.EndsAt.HasValue)
+        if (sub.Status is SubscriptionStatus.PastDue or SubscriptionStatus.Paused && !sub.EndsAt.HasValue)
             return sub;
         if (!sub.IsActive() && !sub.OnGracePeriod())
             throw new CashierException($"Subscription '{name}' is not active.");

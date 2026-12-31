@@ -155,6 +155,16 @@ public sealed class FakeMollieClient : IMollieClientService
         }
     }
 
+    /// <summary>
+    /// What Mollie does by itself, without any webhook: sets a subscription's status, for example
+    /// <c>suspended</c>, <c>canceled</c>, <c>completed</c> or back to <c>active</c>.
+    /// </summary>
+    public void SetSubscriptionStatus(string customerId, string subscriptionId, string status)
+    {
+        lock (_gate)
+            RequireSubscription(customerId, subscriptionId).Status = status;
+    }
+
     /// <summary>The URL a customer would open for a payment's checkout, or null for a recurring one.</summary>
     public static string? CheckoutUrl(PaymentResponse payment) => payment.Links?.Checkout?.Href;
 

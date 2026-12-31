@@ -16,7 +16,23 @@ Not yet run against Mollie's test mode with this Mollie.Api version.
   unchanged. Amounts are now rounded by this library, with the same rule as before: half away from
   zero, to two places, none for JPY and ISK.
 
+### Added
+- `ExternalRefundReceived<TKey>`: the webhook reports refunds made outside the library.
+- `FirstPaymentPaidAfterCancellation<TKey>`: a first payment paid after its subscription was
+  cancelled.
+- Subscription sync (`SubscriptionSync:Enabled`, off by default, `MollieNative`) with
+  `SubscriptionStoppedAtMollie<TKey>`, for subscriptions Mollie stops without a webhook.
+- `FakeMollieClient.SetSubscriptionStatus`.
+
+### Changed
+- `Payment.AmountRefunded` is a concurrency token (no schema change).
+- `RefundAsync` books the amount before it calls Mollie.
+- Cancelling a `Pending` subscription ends it at once; resuming an ended subscription throws a
+  `CashierException`.
+- None of this has been run against Mollie's test mode.
+
 ### Fixed
+- A chargeback on a paid payment no longer overwrites `Payment.PaidAt`.
 - A payment created after a subscription ended is recognised by comparing instants. Before, the
   comparison was off by the host's UTC offset on a host that does not run on UTC.
 

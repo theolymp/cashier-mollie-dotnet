@@ -51,6 +51,11 @@ public static class ServiceCollectionExtensions
         services.AddScoped<DunningService<TKey>>();
         services.AddHostedService<DunningBackgroundService<TKey>>();
 
+        // Subscriptions Mollie stopped by itself. Returns at once unless
+        // CashierMollie:SubscriptionSync:Enabled is true.
+        services.AddScoped<SubscriptionSyncService<TKey>>();
+        services.AddHostedService<SubscriptionSyncBackgroundService<TKey>>();
+
         // The webhook's event outbox: dispatches again what failed. Registered always; returns at
         // once when CashierMollie:Outbox:Enabled is false.
         services.AddScoped<OutboxService<TKey>>();

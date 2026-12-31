@@ -330,7 +330,13 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     {
         var now = DateTimeOffset.UtcNow;
         bool pastDue = subscription.Status == SubscriptionStatus.PastDue;
-        if (immediately || pastDue)
+        if (subscription.Status == SubscriptionStatus.Pending)
+        {
+            // Never started: no access to run out, not even a trial.
+            subscription.EndsAt = now;
+            subscription.TrialEndsAt = null;
+        }
+        else if (immediately || pastDue || subscription.Status == SubscriptionStatus.Paused)
         {
             // past_due: access is already locked and the running cycle is unpaid, so there is no
             // paid time left to run out. It ends now; the debt stays.
@@ -384,6 +390,9 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     public async Task ResumeSubscriptionAsync(Subscription<TKey> subscription,
         CancellationToken ct = default)
     {
+        if (subscription.IsEnded())
+            throw new CashierException($"Subscription {subscription.Id} has ended and cannot be resumed.");
+
         if (NativeSubscriptions.IsPriced(subscription)
             && subscription.Status == SubscriptionStatus.Cancelled
             && subscription.EndsAt > DateTimeOffset.UtcNow)

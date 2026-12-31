@@ -425,22 +425,13 @@ exists — the consumer owns `OrderItem.UnitPrice`.
 
 ---
 
-### Refunds made outside the library are not seen (2026-12-30, open)
+### Refunds elsewhere, payment after cancel, stopped at Mollie (2026-12-30, done 2026-12-31)
 
-The webhook reads the status and the chargeback amount, not `AmountRefunded`. A refund made in the
-Mollie dashboard changes nothing locally and dispatches no event, so a consumer cannot end what the
-payment bought. Needs a new event.
-
-### A first payment can be paid after the subscription was cancelled (2026-12-30, open)
-
-Cancelling a pending subscription leaves its Mollie checkout open. When it is paid, the money is
-recorded and `OrderPaymentPaid` carries the cancelled subscription; nothing refunds it. Either
-cancel the open payment on cancel, or signal the case with its own event.
-
-### A subscription that Mollie stops on its own stays active (2026-12-30, not verified)
-
-Without a new payment there is no webhook. Nothing compares the local status with the status of the
-subscription at Mollie, for example after the mandate was revoked at the bank.
+Events `ExternalRefundReceived`, `FirstPaymentPaidAfterCancellation`, `SubscriptionStoppedAtMollie`;
+design in `design/subscription-sync.md`. Tested with a mocked Mollie only, not in test mode. Open,
+to measure there: does `amountRefunded` include a pending refund and drop when one fails; does a
+`suspended` subscription become active again after a new mandate; does a dashboard refund call the
+webhook (the documentation names refunds, not where they were made).
 
 ## API surface
 

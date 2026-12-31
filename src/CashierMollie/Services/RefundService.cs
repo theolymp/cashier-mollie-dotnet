@@ -10,7 +10,7 @@ using Microsoft.Extensions.Options;
 namespace CashierMollie.Services;
 
 /// <summary>Manages refund creation and tracking via Mollie.</summary>
-public class RefundService<TKey> : IRefundService<TKey> where TKey : IEquatable<TKey>
+public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEquatable<TKey>
 {
     private readonly CashierDbContext<TKey> _db;
     private readonly IMollieClientService _mollieClient;
@@ -36,14 +36,27 @@ public class RefundService<TKey> : IRefundService<TKey> where TKey : IEquatable<
     {
         decimal refundAmount = amount ?? payment.Amount;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(refundAmount);
-        if (payment.AmountRefunded + refundAmount > payment.Amount)
-            throw new CashierException(
-                $"Refund amount {refundAmount} exceeds maximum refundable amount {payment.Amount - payment.AmountRefunded}.");
 
         string currency = payment.Currency;
 
-        var mollieRefund = await _mollieClient.CreateRefundAsync(
-            payment.MolliePaymentId, refundAmount, currency, description, ct);
+        // Booked before Mollie is asked: Mollie can call the webhook before the call returns, and
+        // the webhook takes every refunded amount it does not find here for one made elsewhere.
+        var row = await _db.Payments.FirstOrDefaultAsync(p => p.Id == payment.Id, ct) ?? payment;
+        decimal before = await BookAsync(row, refundAmount, ct);
+        payment.AmountRefunded = row.AmountRefunded;
+
+        Mollie.Api.Models.Refund.Response.RefundResponse mollieRefund;
+        try
+        {
+            mollieRefund = await _mollieClient.CreateRefundAsync(
+                payment.MolliePaymentId, refundAmount, currency, description, ct);
+        }
+        catch (Exception ex)
+        {
+            await SettleFailedRefundAsync(row, refundAmount, before, ex);
+            payment.AmountRefunded = row.AmountRefunded;
+            throw;
+        }
 
         var refund = new Refund<TKey>
         {
@@ -57,8 +70,6 @@ public class RefundService<TKey> : IRefundService<TKey> where TKey : IEquatable<
         };
         _db.Refunds.Add(refund);
 
-        payment.AmountRefunded += refundAmount;
-
         await _db.SaveChangesAsync(ct);
 
         await _dispatcher.DispatchAsync(
@@ -66,6 +77,71 @@ public class RefundService<TKey> : IRefundService<TKey> where TKey : IEquatable<
 
         return refund;
     }
+
+    /// <summary>Adds the amount to the stored total and saves. Returns the total before.</summary>
+    private async Task<decimal> BookAsync(Payment<TKey> row, decimal amount, CancellationToken ct)
+    {
+        var entry = _db.Entry(row);
+        if (entry.State == EntityState.Unchanged)
+            await entry.ReloadAsync(ct);
+
+        for (int attempt = 1; ; attempt++)
+        {
+            decimal before = row.AmountRefunded;
+            if (before + amount > row.Amount)
+                throw new CashierException(
+                    $"Refund amount {amount} exceeds maximum refundable amount {row.Amount - before}.");
+
+            row.AmountRefunded = before + amount;
+            try
+            {
+                await _db.SaveChangesAsync(ct);
+                return before;
+            }
+            catch (DbUpdateConcurrencyException) when (attempt < 3)
+            {
+                await entry.ReloadAsync(ct);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Takes the booking back when no refund was made: Mollie refused (4xx other than 408 and 409), or the
+    /// outcome is unknown and Mollie shows nothing above the old total. When Mollie cannot be asked,
+    /// the booking stays, so the amount is not refunded twice.
+    /// </summary>
+    private async Task SettleFailedRefundAsync(Payment<TKey> row, decimal amount, decimal before, Exception error)
+    {
+        try
+        {
+            int? status = error switch
+            {
+                Mollie.Api.Client.MollieApiException api => api.Details.Status,
+                Testing.FakeMollieException fake => fake.Status,
+                _ => null,
+            };
+            if (status is not (>= 400 and < 500 and not 408 and not 409))
+            {
+                var atMollie = await _mollieClient.GetPaymentAsync(row.MolliePaymentId, CancellationToken.None);
+                if ((atMollie.AmountRefunded?.Value ?? 0m) > before)
+                    return;
+            }
+
+            var entry = _db.Entry(row);
+            await entry.ReloadAsync(CancellationToken.None);
+            row.AmountRefunded = Math.Max(0m, row.AmountRefunded - amount);
+            await _db.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            LogBookingKept(row.MolliePaymentId, amount, ex);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "A refund of {Amount} on payment {PaymentId} failed with an unknown outcome and stays booked "
+            + "as refunded. Check it at Mollie.")]
+    private partial void LogBookingKept(string paymentId, decimal amount, Exception exception);
 
     /// <inheritdoc />
     public Task<Refund<TKey>> RefundCompletelyAsync(Payment<TKey> payment, CancellationToken ct = default)
