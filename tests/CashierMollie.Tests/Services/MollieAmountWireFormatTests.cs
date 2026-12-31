@@ -1,10 +1,5 @@
 using System.Globalization;
-using CashierMollie.Interfaces;
-using CashierMollie.Services;
-using Mollie.Api.Client.Abstract;
-using Mollie.Api.Models.Payment.Request;
-using Mollie.Api.Models.Payment.Response;
-using NSubstitute;
+using CashierMollie.Tests.TestHelpers;
 
 namespace CashierMollie.Tests.Services;
 
@@ -50,27 +45,30 @@ public class MollieAmountWireFormatTests
         // conversion net11 changed; the string is parsed invariantly instead.
         decimal value = decimal.Parse(amount, CultureInfo.InvariantCulture);
 
-        IPaymentClient paymentClient = Substitute.For<IPaymentClient>();
-        paymentClient.CreatePaymentAsync(Arg.Any<PaymentRequest>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(Substitute.For<PaymentResponse>());
-        IMollieClientService sut = new MollieClientService(
-            Substitute.For<ICustomerClient>(), paymentClient, Substitute.For<ISubscriptionClient>(),
-            Substitute.For<IMandateClient>(), Substitute.For<IRefundClient>());
+        // Every call that sends an amount rounds for itself, so every one is measured.
+        var mollie = new RecordingMollie()
+            .Answer(RecordingMollie.Payment()).Answer(RecordingMollie.Payment())
+            .Answer(RecordingMollie.Subscription).Answer(RecordingMollie.Subscription)
+            .Answer(RecordingMollie.Refund);
+        var sut = mollie.Service;
 
         CultureInfo previous = CultureInfo.CurrentCulture;
         CultureInfo.CurrentCulture = new CultureInfo("de-DE");
         try
         {
-            await sut.CreateFirstPaymentAsync(
-                "cst_test", value, currency, "Test", "https://redirect", "https://webhook");
+            await sut.CreateFirstPaymentAsync("cst_1", value, currency, "Test", "https://redirect", "https://webhook", null, default);
+            await sut.CreateRecurringPaymentAsync("cst_1", "mdt_1", value, currency, "Test", "https://webhook", null, default);
+            await sut.CreateSubscriptionAsync("cst_1", value, currency, "1 month", "Test", "https://webhook", null, null, null, default);
+            await sut.UpdateSubscriptionAsync("cst_1", "sub_1", value, currency, null, default);
+            await sut.CreateRefundAsync("tr_1", value, currency, null, default);
         }
         finally
         {
             CultureInfo.CurrentCulture = previous;
         }
 
-        await paymentClient.Received(1).CreatePaymentAsync(
-            Arg.Is<PaymentRequest>(r => r.Amount.Currency == currency && r.Amount.Value == wire),
-            Arg.Any<bool>(), Arg.Any<CancellationToken>());
+        Assert.Equal(5, mollie.Sent.Count);
+        string expected = "\"amount\":{\"currency\":\"" + currency + "\",\"value\":\"" + wire + "\"}";
+        Assert.All(mollie.Sent, sent => Assert.Contains(expected, sent.Body, StringComparison.Ordinal));
     }
 }
