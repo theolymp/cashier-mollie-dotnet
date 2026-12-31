@@ -375,7 +375,19 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         // active, and nothing registers it at Mollie again (it has an end date).
         if (!pastDue)
             subscription.Status = SubscriptionStatus.Cancelled;
-        await SaveWithRefundsAsync(refunds, () => SaveCancellationAsync(subscription, ct), ct);
+        try
+        {
+            await SaveWithRefundsAsync(refunds, () => SaveCancellationAsync(subscription, ct), ct);
+        }
+        catch when (refunds?.Shares.Count > 0)
+        {
+            // The refunds were not stored, so the end must not be either: a later save on this
+            // context would end the subscription without them.
+            var entry = _db.Entry(subscription);
+            entry.CurrentValues.SetValues(entry.OriginalValues);
+            entry.State = EntityState.Unchanged;
+            throw;
+        }
 
         await _eventDispatcher.DispatchAsync(
             new SubscriptionCancelled<TKey>(subscription, subscription.OwnerId), ct);
@@ -423,11 +435,35 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         if (!string.IsNullOrEmpty(subscription.MollieCustomerId) &&
             NativeSubscriptions.IsRegistered(subscription))
         {
-            await _mollieClient.CancelSubscriptionAsync(
-                subscription.MollieCustomerId, subscription.MollieSubscriptionId!, ct);
+            try
+            {
+                await _mollieClient.CancelSubscriptionAsync(
+                    subscription.MollieCustomerId, subscription.MollieSubscriptionId!, ct);
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                // A run that died after this call left Mollie stopped and us not: that is done.
+                if (!await IsCanceledAtMollieAsync(subscription, ct))
+                    throw;
+            }
+
             // The id is kept: a payment already under way at Mollie still has to find this
             // subscription. A cancelled Mollie subscription cannot be revived; resuming
             // registers a new one and replaces the id.
+        }
+    }
+
+    private async Task<bool> IsCanceledAtMollieAsync(Subscription<TKey> subscription, CancellationToken ct)
+    {
+        try
+        {
+            var atMollie = await _mollieClient.GetSubscriptionAsync(
+                subscription.MollieCustomerId!, subscription.MollieSubscriptionId!, ct);
+            return atMollie?.Status == "canceled";
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return false; // the refusal to cancel is what the caller hears
         }
     }
 
@@ -698,7 +734,9 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             _db.Payments.Add(payment);
         }
 
-        await SaveWithRefundsAsync(refunds, () => _db.SaveChangesAsync(ct), ct);
+        // Unlike an early end, a failed save keeps the requests tracked: the charge is made, so
+        // whatever saves the upgrade later must save the refunds it owes with it.
+        await SaveWithRefundsAsync(refunds, () => _db.SaveChangesAsync(ct), ct, keepOnFailure: true);
 
         foreach (var r in replaces)
             r.ReplacedBySubscriptionId = subscription.Id;
@@ -815,7 +853,8 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     /// <paramref name="save"/> writes. A payment another refund moved meanwhile is read and
     /// planned again; on any other failure the requests are dropped, so no later save writes them.
     /// </summary>
-    private async Task SaveWithRefundsAsync(RefundPlan? plan, Func<Task> save, CancellationToken ct)
+    private async Task SaveWithRefundsAsync(RefundPlan? plan, Func<Task> save, CancellationToken ct,
+        bool keepOnFailure = false)
     {
         if (plan is null || plan.Shares.Count == 0)
         {
@@ -834,24 +873,24 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             }
             catch (DbUpdateConcurrencyException ex) when (attempt < 3 && ex.Entries.All(e => e.Entity is Payment<TKey>))
             {
-                await DiscardAsync(plan, ct);
+                Discard(plan);
             }
-            catch
+            catch when (!keepOnFailure)
             {
-                await DiscardAsync(plan, CancellationToken.None);
+                Discard(plan);
                 throw;
             }
         }
     }
 
-    private async Task DiscardAsync(RefundPlan plan, CancellationToken ct)
+    private void Discard(RefundPlan plan)
     {
         foreach (var share in plan.Shares)
         {
             foreach (var part in share.Parts)
             {
                 _db.Entry(part.Request).State = EntityState.Detached;
-                await _db.Entry(part.Payment).ReloadAsync(ct);
+                RefundRequests.Unbook(_db, part.Payment);
             }
 
             share.Parts.Clear();

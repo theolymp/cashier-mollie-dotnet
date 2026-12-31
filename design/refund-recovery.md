@@ -60,6 +60,11 @@ default). The job is needed because nobody repeats the refunds of an early end o
 The unique index on `(PaymentId, KeyHash)` lets one of two equal calls create the request. The
 `RowVersion` claim lets one instance resend. The unique `MollieRefundId` lets one record the result.
 
+A request reported as unresolved is never sent again. A request older than a minute that was never
+sent is checked like a sent one. A refusal the recovery job gets raises `RefundFailed`, as no caller
+receives it. If an early end cannot be saved, the end is taken off the context again; an upgrade
+keeps its requests tracked, because its charge is already made.
+
 ## Rejected
 
 - Columns on `cashier_refunds` instead of a new table: `MollieRefundId` is required and unique there,
