@@ -67,9 +67,16 @@ jobs:
     # And a real SQL Server, because that is where the same model resolves decimal to
     # decimal(18,2) and rounds. No consumer deploys on it, which is precisely why it was the gap:
     # the provider nobody runs is the provider nobody notices, and it is the one that silently
-    # changes an amount. Both passwords here are throwaway credentials for an ephemeral container
-    # that nothing outside this job can reach -- they are not secrets and do not belong in the
-    # secret store, where they would only make the workflow harder to read.
+    # changes an amount. It is not listed under `services:`, because a service is pulled and
+    # healthy before the first step runs: .github/mssql.sh starts it in the background instead and
+    # waits for it in front of the first test that needs it; the same script makes up its password
+    # for each run. The PostgreSQL password here is a throwaway credential for an ephemeral
+    # container that nothing outside this job can reach -- it is not a secret and does not belong
+    # in the secret store, where it would only make the workflow harder to read.
+    env:
+      # Pinned by digest here, in the workflow, where image-digests.yml looks for it.
+      MSSQL_IMAGE: mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04@sha256:4402d880dd4c34bfa7d8705e56a86cd6c88da80a1f6bbbe741f999e76264a090
+
     services:
       postgres:
         image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
@@ -83,26 +90,11 @@ jobs:
           --health-timeout 5s
           --health-retries 5
 
-      mssql:
-        image: mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04@sha256:4402d880dd4c34bfa7d8705e56a86cd6c88da80a1f6bbbe741f999e76264a090
-        env:
-          ACCEPT_EULA: "Y"
-          MSSQL_SA_PASSWORD: Cashier_ci_pw1
-          MSSQL_PID: Developer
-        ports:
-          - 1433:1433
-        # SQL Server needs noticeably longer than PostgreSQL to accept logins, hence the retries.
-        # The sqlcmd path is version-specific and was read out of this exact image tag rather than
-        # assumed: /opt/mssql-tools18/bin/sqlcmd. -C trusts the self-signed certificate, which the
-        # client otherwise rejects because it encrypts by default.
-        options: >-
-          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P Cashier_ci_pw1 -C -Q 'SELECT 1'"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 20
-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Start SQL Server in the background
+        run: .github/mssql.sh start
 
       # The SDK still comes from global.json alone. The second line installs only what the net10.0
       # half of the test matrix needs to RUN: the library and its tests target net10.0 and net11.0,
@@ -199,18 +191,22 @@ jobs:
           CASHIERMOLLIE_TEST_POSTGRES: "Host=127.0.0.1;Port=5432;Username=postgres;Password=ci;Database=postgres"
         run: .github/test-must-run.sh 'FullyQualifiedName~PostgresTranslationTests' 'PostgreSQL translation tests'
 
+      # Fails the job when the server does not come up, the part a `services:` entry did before.
+      - name: Wait for SQL Server
+        run: .github/mssql.sh wait
+
       # TrustServerCertificate is required, not cosmetic: Microsoft.Data.SqlClient encrypts by
       # default and rejects the container's self-signed certificate, so without it every test here
       # fails on the connection rather than on anything it measures.
       - name: Test against SQL Server (must actually run, not skip)
         env:
-          CASHIERMOLLIE_TEST_SQLSERVER: "Server=127.0.0.1,1433;Database=master;User Id=sa;Password=Cashier_ci_pw1;TrustServerCertificate=True"
+          CASHIERMOLLIE_TEST_SQLSERVER: "Server=127.0.0.1,1433;Database=master;User Id=sa;Password=${{ env.MSSQL_SA_PASSWORD }};TrustServerCertificate=True"
         run: .github/test-must-run.sh 'FullyQualifiedName~SqlServerTranslationTests' 'SQL Server translation tests'
 
       - name: Test
         env:
           CASHIERMOLLIE_TEST_POSTGRES: "Host=127.0.0.1;Port=5432;Username=postgres;Password=ci;Database=postgres"
-          CASHIERMOLLIE_TEST_SQLSERVER: "Server=127.0.0.1,1433;Database=master;User Id=sa;Password=Cashier_ci_pw1;TrustServerCertificate=True"
+          CASHIERMOLLIE_TEST_SQLSERVER: "Server=127.0.0.1,1433;Database=master;User Id=sa;Password=${{ env.MSSQL_SA_PASSWORD }};TrustServerCertificate=True"
         # Both databases are up, so nothing may skip. The two slices above only cover the
         # translation tests; every other database test would skip silently without this.
         run: |
