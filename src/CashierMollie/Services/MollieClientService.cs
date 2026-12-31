@@ -1,4 +1,5 @@
 using CashierMollie.Interfaces;
+using CashierMollie.Models;
 using Mollie.Api.Client.Abstract;
 using Mollie.Api.Models;
 using Mollie.Api.Models.Customer.Request;
@@ -40,16 +41,16 @@ public class MollieClientService : IMollieClientService
     public async Task<CustomerResponse> CreateCustomerAsync(string name, string? email, CancellationToken ct)
     {
         var request = new CustomerRequest { Name = name, Email = email };
-        return await _customerClient.CreateCustomerAsync(request, ct);
+        return (await _customerClient.CreateCustomerAsync(request, ct)).EnsureSuccess();
     }
 
-    public Task<CustomerResponse> GetCustomerAsync(string customerId, CancellationToken ct)
-        => _customerClient.GetCustomerAsync(customerId, testmode: false, cancellationToken: ct);
+    public async Task<CustomerResponse> GetCustomerAsync(string customerId, CancellationToken ct)
+        => (await _customerClient.GetCustomerAsync(customerId, testmode: false, cancellationToken: ct)).EnsureSuccess();
 
     public async Task<CustomerResponse> UpdateCustomerAsync(string customerId, string? name, string? email, CancellationToken ct)
     {
         var request = new CustomerRequest { Name = name, Email = email };
-        return await _customerClient.UpdateCustomerAsync(customerId, request, cancellationToken: ct);
+        return (await _customerClient.UpdateCustomerAsync(customerId, request, cancellationToken: ct)).EnsureSuccess();
     }
 
     public async Task<PaymentResponse> CreateFirstPaymentAsync(string customerId, decimal amount,
@@ -58,7 +59,7 @@ public class MollieClientService : IMollieClientService
     {
         var request = new PaymentRequest
         {
-            Amount = new Amount(currency, amount),
+            Amount = ToMollie(currency, amount),
             Description = description,
             RedirectUrl = redirectUrl,
             WebhookUrl = webhookUrl,
@@ -67,10 +68,10 @@ public class MollieClientService : IMollieClientService
             Metadata = MetadataJson.Serialise(metadata),
         };
         if (MollieIdempotency.Current is not { } key)
-            return await _paymentClient.CreatePaymentAsync(request, cancellationToken: ct);
+            return (await _paymentClient.CreatePaymentAsync(request, cancellationToken: ct)).EnsureSuccess();
 
         using (_paymentClient.WithIdempotencyKey(key))
-            return await _paymentClient.CreatePaymentAsync(request, cancellationToken: ct);
+            return (await _paymentClient.CreatePaymentAsync(request, cancellationToken: ct)).EnsureSuccess();
     }
 
     public async Task<PaymentResponse> CreateRecurringPaymentAsync(string customerId, string mandateId,
@@ -79,7 +80,7 @@ public class MollieClientService : IMollieClientService
     {
         var request = new PaymentRequest
         {
-            Amount = new Amount(currency, amount),
+            Amount = ToMollie(currency, amount),
             Description = description,
             WebhookUrl = webhookUrl,
             CustomerId = customerId,
@@ -88,15 +89,15 @@ public class MollieClientService : IMollieClientService
             Metadata = MetadataJson.Serialise(metadata),
         };
         if (MollieIdempotency.Current is not { } key)
-            return await _paymentClient.CreatePaymentAsync(request, cancellationToken: ct);
+            return (await _paymentClient.CreatePaymentAsync(request, cancellationToken: ct)).EnsureSuccess();
 
         using (_paymentClient.WithIdempotencyKey(key))
-            return await _paymentClient.CreatePaymentAsync(request, cancellationToken: ct);
+            return (await _paymentClient.CreatePaymentAsync(request, cancellationToken: ct)).EnsureSuccess();
     }
 
 
-    public Task<PaymentResponse> GetPaymentAsync(string paymentId, CancellationToken ct)
-        => _paymentClient.GetPaymentAsync(paymentId, cancellationToken: ct);
+    public async Task<PaymentResponse> GetPaymentAsync(string paymentId, CancellationToken ct)
+        => (await _paymentClient.GetPaymentAsync(paymentId, cancellationToken: ct)).EnsureSuccess();
 
     /// <inheritdoc />
     public async Task<PaymentResponse?> FindCustomerPaymentAsync(string customerId, string key, string value,
@@ -113,19 +114,13 @@ public class MollieClientService : IMollieClientService
                 throw new InvalidOperationException(
                     $"Customer {customerId} has more than {MaxLookupPages * 250} payments since {createdSince:O}; the lookup stopped without an answer.");
             }
-            var page = await _customerClient.GetCustomerPaymentListAsync(customerId, from, 250, cancellationToken: ct);
+            var page = (await _customerClient.GetCustomerPaymentListAsync(customerId, from, 250, cancellationToken: ct)).EnsureSuccess();
             var items = page.Items ?? [];
             foreach (var payment in items)
             {
-                // UTC whatever kind the deserialiser gave it: a Local DateTime with a zero offset throws.
-                if (payment.CreatedAt is { } created)
-                {
-                    var utc = created.Kind == DateTimeKind.Local
-                        ? created.ToUniversalTime()
-                        : DateTime.SpecifyKind(created, DateTimeKind.Utc);
-                    if (new DateTimeOffset(utc, TimeSpan.Zero) < createdSince)
-                        return null;
-                }
+                // A payment without a creation time says nothing about the bound: read on.
+                if (payment.CreatedAt != default && payment.CreatedAt < createdSince)
+                    return null;
                 if (MetadataJson.TryDeserialise(payment.Metadata, out var metadata)
                     && metadata is not null && metadata.TryGetValue(key, out var found) && found == value)
                 {
@@ -156,63 +151,67 @@ public class MollieClientService : IMollieClientService
     {
         var request = new SubscriptionRequest
         {
-            StartDate = startDate?.UtcDateTime.Date,
-            Amount = new Amount(currency, amount),
+            StartDate = startDate is { } start ? DateOnly.FromDateTime(start.UtcDateTime) : null,
+            Amount = ToMollie(currency, amount),
             Interval = interval,
             Description = description,
             WebhookUrl = webhookUrl,
             MandateId = mandateId,
             Metadata = MetadataJson.Serialise(metadata),
         };
-        return await _subscriptionClient.CreateSubscriptionAsync(customerId, request, ct);
+        return (await _subscriptionClient.CreateSubscriptionAsync(customerId, request, ct)).EnsureSuccess();
     }
 
-    public Task<SubscriptionResponse> GetSubscriptionAsync(string customerId, string subscriptionId, CancellationToken ct)
-        => _subscriptionClient.GetSubscriptionAsync(customerId, subscriptionId, testmode: false, cancellationToken: ct);
+    public async Task<SubscriptionResponse> GetSubscriptionAsync(string customerId, string subscriptionId, CancellationToken ct)
+        => (await _subscriptionClient.GetSubscriptionAsync(customerId, subscriptionId, testmode: false, cancellationToken: ct)).EnsureSuccess();
 
-    public Task CancelSubscriptionAsync(string customerId, string subscriptionId, CancellationToken ct)
-        => _subscriptionClient.CancelSubscriptionAsync(customerId, subscriptionId, testmode: false, cancellationToken: ct);
+    public async Task CancelSubscriptionAsync(string customerId, string subscriptionId, CancellationToken ct)
+        => (await _subscriptionClient.CancelSubscriptionAsync(customerId, subscriptionId, testmode: false, cancellationToken: ct)).EnsureSuccess();
 
     public async Task<SubscriptionResponse> UpdateSubscriptionAsync(string customerId, string subscriptionId,
         decimal? amount, string? currency, string? description, CancellationToken ct)
     {
         var request = new SubscriptionUpdateRequest();
-        if (amount.HasValue) request.Amount = new Amount(currency ?? Currency.EUR, amount.Value);
+        if (amount.HasValue) request.Amount = ToMollie(currency ?? Currency.EUR, amount.Value);
         if (description != null) request.Description = description;
-        return await _subscriptionClient.UpdateSubscriptionAsync(customerId, subscriptionId, request, ct);
+        return (await _subscriptionClient.UpdateSubscriptionAsync(customerId, subscriptionId, request, ct)).EnsureSuccess();
     }
 
     /// <inheritdoc />
-    public Task<SubscriptionResponse> UpdateSubscriptionMandateAsync(string customerId, string subscriptionId,
+    public async Task<SubscriptionResponse> UpdateSubscriptionMandateAsync(string customerId, string subscriptionId,
         string mandateId, CancellationToken ct)
-        => _subscriptionClient.UpdateSubscriptionAsync(customerId, subscriptionId,
-            new SubscriptionUpdateRequest { MandateId = mandateId }, ct);
+        => (await _subscriptionClient.UpdateSubscriptionAsync(customerId, subscriptionId,
+            new SubscriptionUpdateRequest { MandateId = mandateId }, ct)).EnsureSuccess();
 
-    public Task<MandateResponse> GetMandateAsync(string customerId, string mandateId, CancellationToken ct)
-        => _mandateClient.GetMandateAsync(customerId, mandateId, cancellationToken: ct);
+    public async Task<MandateResponse> GetMandateAsync(string customerId, string mandateId, CancellationToken ct)
+        => (await _mandateClient.GetMandateAsync(customerId, mandateId, cancellationToken: ct)).EnsureSuccess();
 
-    public Task<ListResponse<MandateResponse>> GetMandateListAsync(string customerId, CancellationToken ct)
-        => _mandateClient.GetMandateListAsync(customerId, cancellationToken: ct);
+    public async Task<ListResponse<MandateResponse>> GetMandateListAsync(string customerId, CancellationToken ct)
+        => (await _mandateClient.GetMandateListAsync(customerId, cancellationToken: ct)).EnsureSuccess();
 
-    public Task RevokeMandateAsync(string customerId, string mandateId, CancellationToken ct)
-        => _mandateClient.RevokeMandate(customerId, mandateId, cancellationToken: ct);
+    public async Task RevokeMandateAsync(string customerId, string mandateId, CancellationToken ct)
+        => (await _mandateClient.RevokeMandate(customerId, mandateId, cancellationToken: ct)).EnsureSuccess();
 
     /// <inheritdoc />
-    public Task<RefundResponse> CreateRefundAsync(string paymentId, decimal amount,
+    public async Task<RefundResponse> CreateRefundAsync(string paymentId, decimal amount,
         string currency, string? description, CancellationToken ct)
     {
         var request = new RefundRequest
         {
-            Amount = new Amount(currency, amount),
+            Amount = ToMollie(currency, amount),
             Description = description,
         };
-        return _refundClient.CreatePaymentRefundAsync(paymentId, request, cancellationToken: ct);
+        return (await _refundClient.CreatePaymentRefundAsync(paymentId, request, cancellationToken: ct)).EnsureSuccess();
     }
 
     /// <inheritdoc />
-    public Task<RefundResponse> GetRefundAsync(string paymentId, string refundId,
+    public async Task<RefundResponse> GetRefundAsync(string paymentId, string refundId,
         CancellationToken ct)
     {
-        return _refundClient.GetPaymentRefundAsync(paymentId, refundId, cancellationToken: ct);
+        return (await _refundClient.GetPaymentRefundAsync(paymentId, refundId, cancellationToken: ct)).EnsureSuccess();
     }
+
+    // Mollie.Api 5 sends an amount as it is given, so it is rounded here.
+    private static Amount ToMollie(string currency, decimal value) =>
+        new(currency, Money.ToWire(currency, value));
 }

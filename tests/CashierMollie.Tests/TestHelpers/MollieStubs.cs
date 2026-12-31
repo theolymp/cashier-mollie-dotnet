@@ -1,4 +1,5 @@
 using CashierMollie.Interfaces;
+using Mollie.Api.Models;
 using Mollie.Api.Models.Payment.Response;
 using Mollie.Api.Models.Subscription.Response;
 using NSubstitute;
@@ -12,6 +13,9 @@ namespace CashierMollie.Tests.TestHelpers;
 /// </summary>
 public static class MollieStubs
 {
+    /// <summary>A successful answer of a Mollie.Api client.</summary>
+    public static MollieResult<T> Ok<T>(T data) => new() { Success = true, Data = data };
+
     public static IMollieClientService WithRecurringDefaults(this IMollieClientService mollie)
     {
         int payments = 0;

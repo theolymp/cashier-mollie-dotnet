@@ -10,6 +10,7 @@ using Microsoft.Extensions.Options;
 using Mollie.Api.Models.Payment.Response;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
+using static CashierMollie.Tests.TestHelpers.MollieStubs;
 
 namespace CashierMollie.Tests.Services;
 
@@ -110,7 +111,7 @@ public sealed class ManagedIdempotencyTests : IDisposable
         var ok = Substitute.For<PaymentResponse>();
         ok.Id = "tr_cycle";
         ok.Status = "pending";
-        payments.CreatePaymentAsync(default!, default, default).ReturnsForAnyArgs(Task.FromResult(ok));
+        payments.CreatePaymentAsync(default!, default, default).ReturnsForAnyArgs(Ok(ok));
         var client = new MollieClientService(
             Substitute.For<Mollie.Api.Client.Abstract.ICustomerClient>(), payments,
             Substitute.For<Mollie.Api.Client.Abstract.ISubscriptionClient>(),
@@ -167,7 +168,7 @@ public sealed class ManagedIdempotencyTests : IDisposable
         var recorded = await _db.Payments.SingleAsync(p => p.SubscriptionId == item.SubscriptionId && p.MolliePaymentId != "tr_first");
         var atMollie = mollie.Payments.Single(p => p.Id == recorded.MolliePaymentId);
         Assert.Equal(19m, recorded.Amount);
-        Assert.Equal("19.00", atMollie.Amount.Value);
+        Assert.Equal(19m, atMollie.Amount.Value);
     }
 
     [Fact]
