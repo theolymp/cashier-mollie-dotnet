@@ -96,7 +96,7 @@ CashierMollie provides a fluent, expressive API for managing [Mollie](https://ww
 
 - [.NET 10](https://dotnet.microsoft.com/download) or later. The package ships builds for net10.0 and net11.0
 - [Entity Framework Core 10](https://www.nuget.org/packages/Microsoft.EntityFrameworkCore)
-- [Mollie.Api 4.20+](https://www.nuget.org/packages/Mollie.Api)
+- [Mollie.Api 5.1.1+](https://www.nuget.org/packages/Mollie.Api)
 - A [Mollie account](https://www.mollie.com/signup) with recurring payments enabled
 
 ## Installation
@@ -107,6 +107,25 @@ dotnet add package Mollie.Api
 ```
 
 CashierMollie wraps Mollie.Api but does not bundle it -- you register the Mollie API clients yourself, giving you full control over Mollie configuration.
+
+### Upgrading to Mollie.Api 5
+
+This version needs Mollie.Api 5. CashierMollie's own interfaces keep their signatures, and no
+database migration is needed. What can break in your code comes from Mollie.Api, see its
+[migration guide](https://github.com/Viincenttt/MollieApi):
+
+- Mollie.Api's clients (`IPaymentClient` and the others) return `MollieResult<T>` and no longer throw
+  when Mollie refuses a call. If you call them yourself, call `.EnsureSuccess()`.
+- If you implement or decorate `IMollieClientService`, keep throwing `MollieApiException` for a
+  refused call. The billing engines decide from it whether a charge may be repeated.
+- `Amount.Value` is a `decimal`, timestamps are `DateTimeOffset`, calendar dates such as
+  `StartDate` and `NextPaymentDate` are `DateOnly?`. This also applies to what `FakeMollieClient`
+  returns.
+- Mollie.Api no longer rounds an `Amount`. If you build one yourself, round it first.
+- Code that constructs Mollie.Api response types, for example in tests, has new `required` members
+  to set.
+- If you set `MollieOptions.RetryPolicy`: it is now a Polly 8 pipeline, and the built-in policy
+  waits differently between attempts. The Polly 7 packages are no longer pulled in.
 
 ### Type name collisions
 

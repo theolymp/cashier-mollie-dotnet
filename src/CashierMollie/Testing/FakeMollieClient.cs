@@ -1,5 +1,6 @@
 using System.Globalization;
 using CashierMollie.Interfaces;
+using CashierMollie.Models;
 using Mollie.Api.Models;
 using Mollie.Api.Models.Customer.Response;
 using Mollie.Api.Models.List.Response;
@@ -149,7 +150,7 @@ public sealed class FakeMollieClient : IMollieClientService
         {
             var payment = RequirePayment(paymentId);
             decimal already = payment.AmountChargedBack == null ? 0m : ParseAmount(payment.AmountChargedBack);
-            payment.AmountChargedBack = new Amount(payment.Amount.Currency, already + amount);
+            payment.AmountChargedBack = ToMollie(payment.Amount.Currency, already + amount);
             return payment;
         }
     }
@@ -287,11 +288,11 @@ public sealed class FakeMollieClient : IMollieClientService
                 throw Refused($"Customer {customerId} already has an active subscription with the description '{description}'.");
             NextDate(Today(), interval); // validates the interval
 
-            DateTime start = (startDate?.UtcDateTime ?? Now().UtcDateTime).Date;
+            DateOnly start = DateOnly.FromDateTime(startDate?.UtcDateTime ?? Now().UtcDateTime);
             var subscription = new SubscriptionResponse
             {
                 Resource = "subscription", Id = NextId("sub"), Mode = Mode.Test, CreatedAt = Now().UtcDateTime,
-                Status = "active", Amount = new Amount(currency, amount), Interval = interval, Description = description,
+                Status = "active", Amount = ToMollie(currency, amount), Interval = interval, Description = description,
                 StartDate = start, NextPaymentDate = start, MandateId = mandate, CustomerId = customerId,
                 WebhookUrl = webhookUrl, Links = null!,
             };
@@ -330,7 +331,7 @@ public sealed class FakeMollieClient : IMollieClientService
         {
             var subscription = RequireActiveSubscription(customerId, subscriptionId);
             if (amount.HasValue)
-                subscription.Amount = new Amount(currency ?? subscription.Amount.Currency, amount.Value);
+                subscription.Amount = ToMollie(currency ?? subscription.Amount.Currency, amount.Value);
             if (description != null)
                 subscription.Description = description;
             return Task.FromResult(subscription);
@@ -399,11 +400,11 @@ public sealed class FakeMollieClient : IMollieClientService
             if (refunded + amount > paid)
                 throw Refused($"Refund of {amount} exceeds the {paid - refunded} left on payment {paymentId}.");
 
-            payment.AmountRefunded = new Amount(currency, refunded + amount);
-            payment.AmountRemaining = new Amount(currency, paid - refunded - amount);
+            payment.AmountRefunded = ToMollie(currency, refunded + amount);
+            payment.AmountRemaining = ToMollie(currency, paid - refunded - amount);
             var refund = new RefundResponse
             {
-                Resource = "refund", Id = NextId("re"), Amount = new Amount(currency, amount), Status = "pending",
+                Resource = "refund", Id = NextId("re"), Mode = Mode.Test, Amount = ToMollie(currency, amount), Status = "pending",
                 CreatedAt = Now().UtcDateTime, Description = description ?? "", PaymentId = paymentId, Links = null!,
             };
             _refunds.Add(refund);
@@ -429,7 +430,7 @@ public sealed class FakeMollieClient : IMollieClientService
         var payment = new PaymentResponse
         {
             Resource = "payment", Id = NextId("tr"), Mode = Mode.Test, CreatedAt = Now().UtcDateTime,
-            Status = status, Amount = new Amount(currency, amount), Description = description,
+            Status = status, Amount = ToMollie(currency, amount), Description = description,
             CustomerId = customerId, SequenceType = sequenceType, ProfileId = "pfl_fake",
             Links = new PaymentResponseLinks { Self = null!, Documentation = null!, Dashboard = null! },
         };
@@ -480,7 +481,7 @@ public sealed class FakeMollieClient : IMollieClientService
     }
 
     /// <summary>Mollie's interval format: "&lt;n&gt; days|weeks|months".</summary>
-    private static DateTime NextDate(DateTime from, string interval, int? anchorDay = null)
+    private static DateOnly NextDate(DateOnly from, string interval, int? anchorDay = null)
     {
         string[] parts = interval.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 2 || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int n) || n < 1)
@@ -494,18 +495,22 @@ public sealed class FakeMollieClient : IMollieClientService
         };
     }
 
-    private static DateTime OnAnchor(DateTime month, int anchorDay) =>
-        new(month.Year, month.Month, Math.Min(anchorDay, DateTime.DaysInMonth(month.Year, month.Month)), 0, 0, 0, month.Kind);
+    private static DateOnly OnAnchor(DateOnly month, int anchorDay) =>
+        new(month.Year, month.Month, Math.Min(anchorDay, DateTime.DaysInMonth(month.Year, month.Month)));
+
+    // Rounded as MollieClientService rounds, so the fake answers with what Mollie would hold.
+    private static Amount ToMollie(string currency, decimal value) =>
+        new(currency, Money.ToWire(currency, value));
 
     private static decimal ParseAmount(Amount amount) =>
-        decimal.Parse(amount.Value, NumberStyles.Number, CultureInfo.InvariantCulture);
+        amount.Value;
 
     private string NextId(string prefix) =>
         $"{prefix}_fake{Interlocked.Increment(ref _sequence).ToString(CultureInfo.InvariantCulture)}";
 
     private DateTimeOffset Now() => Time.GetUtcNow();
 
-    private DateTime Today() => Now().UtcDateTime.Date;
+    private DateOnly Today() => DateOnly.FromDateTime(Now().UtcDateTime);
 
     /// <summary>A request Mollie answers with 422 Unprocessable Entity.</summary>
     private static FakeMollieException Refused(string message) => new(message, 422);

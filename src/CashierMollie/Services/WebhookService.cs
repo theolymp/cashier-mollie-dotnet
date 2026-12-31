@@ -152,7 +152,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
 
         // Parse chargeback amount once (reused in idempotency check and processing)
         decimal? mollieChargebackAmount = molliePayment.AmountChargedBack != null
-            ? decimal.Parse(molliePayment.AmountChargedBack.Value, CultureInfo.InvariantCulture)
+            ? molliePayment.AmountChargedBack.Value
             : null;
 
         // Check if there's anything new to process
@@ -420,7 +420,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         // Mollie created this payment after the subscription ended: a cancellation at Mollie that
         // failed (an upgrade reports it in Incomplete). Cancel again; the payment is still
         // recorded, and OrderPaymentPaid carries the ended subscription for the consumer to refund.
-        if (subscription.EndsAt.HasValue && molliePayment.CreatedAt > subscription.EndsAt.Value.UtcDateTime
+        if (subscription.EndsAt.HasValue && molliePayment.CreatedAt > subscription.EndsAt.Value
             && !string.IsNullOrEmpty(subscription.MollieCustomerId))
         {
             LogChargedAfterEnd(subscription.Id, molliePayment.Id);
@@ -435,7 +435,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             }
         }
 
-        decimal charged = decimal.Parse(molliePayment.Amount.Value, CultureInfo.InvariantCulture);
+        decimal charged = molliePayment.Amount.Value;
         decimal? net = subscription.PriceNet;
         if (subscription.PriceNet.HasValue)
         {
@@ -485,7 +485,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         if (charge.MolliePaymentId == molliePayment.Id)
             return null; // recorded, with its events
 
-        decimal amount = decimal.Parse(molliePayment.Amount.Value, CultureInfo.InvariantCulture);
+        decimal amount = molliePayment.Amount.Value;
         if (charge.MollieCustomerId != molliePayment.CustomerId || charge.Amount != amount
             || charge.Currency != molliePayment.Amount.Currency)
         {
@@ -527,14 +527,9 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         _ => false,
     };
 
-    /// <summary>Mollie's creation time as UTC, whatever kind the deserialiser gave it.</summary>
-    private static DateTimeOffset? DueDate(DateTime? createdAt) => createdAt switch
-    {
-        null => null,
-        { Ticks: 0 } => null,
-        { Kind: DateTimeKind.Local } d => new DateTimeOffset(d.ToUniversalTime(), TimeSpan.Zero),
-        { } d => new DateTimeOffset(DateTime.SpecifyKind(d, DateTimeKind.Utc), TimeSpan.Zero),
-    };
+    /// <summary>Mollie's creation time as UTC, or nothing when Mollie named none.</summary>
+    private static DateTimeOffset? DueDate(DateTimeOffset createdAt) =>
+        createdAt == default ? null : createdAt.ToUniversalTime();
 
     private async Task EnsureRegisteredAtMollieAsync(Payment<TKey> payment, CancellationToken ct)
     {

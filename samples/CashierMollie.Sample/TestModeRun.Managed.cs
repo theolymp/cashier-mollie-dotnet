@@ -116,7 +116,7 @@ internal static partial class TestModeRun
 
     private static async Task<List<decimal>> PaymentsAtMollieAsync(IServiceProvider sp, Customer c)
     {
-        var list = await sp.GetRequiredService<IPaymentClient>().GetPaymentListAsync(limit: 250);
-        return list.Items.Where(p => p.CustomerId == c.MollieCustomerId).Select(p => ParseAmount(p.Amount.Value)).ToList();
+        var list = (await sp.GetRequiredService<IPaymentClient>().GetPaymentListAsync(limit: 250)).EnsureSuccess();
+        return list.Items.Where(p => p.CustomerId == c.MollieCustomerId).Select(p => p.Amount.Value).ToList();
     }
 }

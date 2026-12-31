@@ -23,11 +23,11 @@
       },
       "Mollie.Api": {
         "type": "Direct",
-        "requested": "[4.20.0, )",
-        "resolved": "4.20.0",
-        "contentHash": "De0/9/6WVtYpqWRjLQaVkHZJ3Y2nIgUAuZPl22s/Fmc86czunlHQYMfs3XRnQ2rBBD0OAHdhktoOnp8OdHjrUA==",
+        "requested": "[5.1.1, )",
+        "resolved": "5.1.1",
+        "contentHash": "nryFDUyrQT+q787eNvffPT9f+wWPQzteaiZp1NhEHQHyzxqBpJtgrmXlYueH1cNCx/37dcxoZLQbIlIuwYjAqA==",
         "dependencies": {
-          "Microsoft.Extensions.Http.Polly": "8.0.19"
+          "Polly.Core": "8.4.2"
         }
       },
       "Microsoft.EntityFrameworkCore.Abstractions": {
@@ -40,27 +40,10 @@
         "resolved": "10.0.16",
         "contentHash": "dsNCStcFi8YYnW3XYCdhNaMtba5AGmSbTFM0VYxz6rzWGVffxkGn7o2QdMBIGdhv3foexwbWhXRkgkXP5btdVg=="
       },
-      "Microsoft.Extensions.Http.Polly": {
+      "Polly.Core": {
         "type": "Transitive",
-        "resolved": "8.0.19",
-        "contentHash": "/J+VooV0cJoWw4mMCkD4/+4WUlh+2yyhD7dg1FejQWnEHhg9aYEW4IRU/bWhx6GtlP/IUJFtm/XWTqaaHzF47g==",
-        "dependencies": {
-          "Polly": "7.2.4",
-          "Polly.Extensions.Http": "3.0.0"
-        }
-      },
-      "Polly": {
-        "type": "Transitive",
-        "resolved": "7.2.4",
-        "contentHash": "bw00Ck5sh6ekduDE3mnCo1ohzuad946uslCDEENu3091+6UKnBuKLo4e+yaNcCzXxOZCXWY2gV4a35+K1d4LDA=="
-      },
-      "Polly.Extensions.Http": {
-        "type": "Transitive",
-        "resolved": "3.0.0",
-        "contentHash": "drrG+hB3pYFY7w1c3BD+lSGYvH2oIclH8GRSehgfyP5kjnFnHKQuuBhuHLv+PWyFuaTDyk/vfRpnxOzd11+J8g==",
-        "dependencies": {
-          "Polly": "7.1.0"
-        }
+        "resolved": "8.4.2",
+        "contentHash": "BpE2I6HBYYA5tF0Vn4eoQOGYTYIK1BlF5EXVgkWGn3mqUUjbXAr13J6fZVbp7Q3epRR8yshacBMlsHMhpOiV3g=="
       }
     },
     "net11.0": {
@@ -85,11 +68,11 @@
       },
       "Mollie.Api": {
         "type": "Direct",
-        "requested": "[4.20.0, )",
-        "resolved": "4.20.0",
-        "contentHash": "De0/9/6WVtYpqWRjLQaVkHZJ3Y2nIgUAuZPl22s/Fmc86czunlHQYMfs3XRnQ2rBBD0OAHdhktoOnp8OdHjrUA==",
+        "requested": "[5.1.1, )",
+        "resolved": "5.1.1",
+        "contentHash": "nryFDUyrQT+q787eNvffPT9f+wWPQzteaiZp1NhEHQHyzxqBpJtgrmXlYueH1cNCx/37dcxoZLQbIlIuwYjAqA==",
         "dependencies": {
-          "Microsoft.Extensions.Http.Polly": "8.0.19"
+          "Polly.Core": "8.4.2"
         }
       },
       "Microsoft.EntityFrameworkCore.Abstractions": {
@@ -102,27 +85,10 @@
         "resolved": "10.0.16",
         "contentHash": "dsNCStcFi8YYnW3XYCdhNaMtba5AGmSbTFM0VYxz6rzWGVffxkGn7o2QdMBIGdhv3foexwbWhXRkgkXP5btdVg=="
       },
-      "Microsoft.Extensions.Http.Polly": {
+      "Polly.Core": {
         "type": "Transitive",
-        "resolved": "8.0.19",
-        "contentHash": "/J+VooV0cJoWw4mMCkD4/+4WUlh+2yyhD7dg1FejQWnEHhg9aYEW4IRU/bWhx6GtlP/IUJFtm/XWTqaaHzF47g==",
-        "dependencies": {
-          "Polly": "7.2.4",
-          "Polly.Extensions.Http": "3.0.0"
-        }
-      },
-      "Polly": {
-        "type": "Transitive",
-        "resolved": "7.2.4",
-        "contentHash": "bw00Ck5sh6ekduDE3mnCo1ohzuad946uslCDEENu3091+6UKnBuKLo4e+yaNcCzXxOZCXWY2gV4a35+K1d4LDA=="
-      },
-      "Polly.Extensions.Http": {
-        "type": "Transitive",
-        "resolved": "3.0.0",
-        "contentHash": "drrG+hB3pYFY7w1c3BD+lSGYvH2oIclH8GRSehgfyP5kjnFnHKQuuBhuHLv+PWyFuaTDyk/vfRpnxOzd11+J8g==",
-        "dependencies": {
-          "Polly": "7.1.0"
-        }
+        "resolved": "8.4.2",
+        "contentHash": "BpE2I6HBYYA5tF0Vn4eoQOGYTYIK1BlF5EXVgkWGn3mqUUjbXAr13J6fZVbp7Q3epRR8yshacBMlsHMhpOiV3g=="
       }
     }
   }

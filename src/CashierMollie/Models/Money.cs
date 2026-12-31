@@ -6,7 +6,7 @@ namespace CashierMollie.Models;
 /// </summary>
 /// <remarks>
 /// Every rounding is to the cent, half away from zero, which is the commercial rounding agreed
-/// for billing and the same rule Mollie.Api applies when it serialises an amount. Decimal only:
+/// for billing. An amount sent to Mollie is rounded by the same rule. Decimal only:
 /// a binary floating-point value never enters these calculations.
 /// </remarks>
 public static class Money
@@ -14,6 +14,10 @@ public static class Money
     /// <summary>Rounds to the cent, half away from zero.</summary>
     public static decimal RoundCents(decimal amount) =>
         Math.Round(amount, 2, MidpointRounding.AwayFromZero);
+
+    // What goes to Mollie: the currency's smallest unit, which is not the cent everywhere.
+    internal static decimal ToWire(string currency, decimal amount) =>
+        Math.Round(amount, currency is "JPY" or "ISK" ? 0 : 2, MidpointRounding.AwayFromZero);
 
     /// <summary>
     /// Net plus tax, rounded once to the cent: <c>round(net x (1 + rate / 100))</c>.
