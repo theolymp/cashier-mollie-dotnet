@@ -23,7 +23,8 @@ namespace CashierMollie.Tests.Services;
 /// </summary>
 public sealed class BillingCorrectnessTests : IDisposable
 {
-    private readonly CashierDbContext<string> _db = TestDbContextFactory.Create();
+    private readonly string _dbName = Guid.NewGuid().ToString();
+    private readonly CashierDbContext<string> _db;
     private readonly IMollieClientService _mollie = Substitute.For<IMollieClientService>().WithRecurringDefaults();
     private readonly ICashierEventDispatcher _events = Substitute.For<ICashierEventDispatcher>();
     private readonly CashierMollieOptions _options = new()
@@ -40,6 +41,7 @@ public sealed class BillingCorrectnessTests : IDisposable
 
     public BillingCorrectnessTests()
     {
+        _db = TestDbContextFactory.Create(_dbName);
         var options = Options.Create(_options);
         _webhook = new WebhookService<string>(_db, _mollie, _events, options, NullLogger<WebhookService<string>>.Instance);
         _refunds = new RefundService<string>(_db, _mollie, _events, options, NullLogger<RefundService<string>>.Instance);
@@ -477,5 +479,153 @@ public sealed class BillingCorrectnessTests : IDisposable
         _db.Subscriptions.Add(subscription);
         await _db.SaveChangesAsync();
         return subscription;
+    }
+
+    // ── Races and failures around an early end and a registration ──
+
+    private MollieBillingEngine<string> Engine(CashierDbContext<string> db) =>
+        new(db, _mollie, _events, Options.Create(_options),
+            new CouponService<string>(db, Substitute.For<ICouponRepository>(), _events),
+            new FakePlanPriceResolver<string>().With("pro", 9.99m),
+            new RefundService<string>(db, _mollie, _events, Options.Create(_options),
+                NullLogger<RefundService<string>>.Instance),
+            NullLogger<MollieBillingEngine<string>>.Instance);
+
+    private static async Task<Subscription<string>> PaidCycle(CashierDbContext<string> db, params decimal[] grossParts)
+    {
+        var subscription = new Subscription<string>
+        {
+            OwnerId = "u1", Plan = "pro", MollieCustomerId = "cst_1", MollieSubscriptionId = "sub_1",
+            Status = SubscriptionStatus.Active, PriceNet = 9.99m, TaxRatePercent = 19m,
+            CycleStartedAt = DateTimeOffset.UtcNow.AddDays(-10), CycleValueNet = 9.99m,
+        };
+        db.Subscriptions.Add(subscription);
+        for (int i = 0; i < grossParts.Length; i++)
+        {
+            db.Payments.Add(new Payment<string>
+            {
+                OwnerId = "u1", Subscription = subscription, MolliePaymentId = $"tr_{i + 1}", Status = "paid",
+                Amount = grossParts[i], Currency = "EUR", AmountNet = Math.Round(grossParts[i] / 1.19m, 2),
+                TaxRatePercent = 19m, PaidAt = DateTimeOffset.UtcNow.AddDays(-10).AddMinutes(-i),
+            });
+        }
+        await db.SaveChangesAsync();
+        return subscription;
+    }
+
+    private void MollieRefunds()
+    {
+        int n = 0;
+        _mollie.CreateRefundAsync(Arg.Any<string>(), Arg.Any<decimal>(), Arg.Any<string>(), Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(Refund($"re_{++n}")));
+    }
+
+    private int RefundCalls() => _mollie.ReceivedCalls()
+        .Count(c => c.GetMethodInfo().Name == nameof(IMollieClientService.CreateRefundAsync));
+
+    [Fact]
+    public async Task EarlyEnd_RacingAnUpgrade_DoesNotRefundTheSameDaysAgain()
+    {
+        MollieRefunds();
+        string name = Guid.NewGuid().ToString();
+        using var mine = TestDbContextFactory.Create(name);
+        using var other = TestDbContextFactory.Create(name);
+        var subscription = await PaidCycle(mine, 11.89m);
+        var theirs = await other.Subscriptions.SingleAsync();
+        bool raced = false;
+        _mollie.CancelSubscriptionAsync("cst_1", "sub_1", Arg.Any<CancellationToken>()).Returns(async _ =>
+        {
+            if (raced)
+                return;
+            raced = true;
+            await Engine(other).UpgradeAsync(new TestBillable("u1", "cst_1", "mdt_1"), "bigger", "max",
+                [theirs], new UpgradeOptions { OffsetCredit = false });
+        });
+
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(
+            () => Engine(mine).CancelImmediatelyWithRefundAsync(subscription));
+
+        Assert.Equal(1, RefundCalls());
+    }
+
+    [Fact]
+    public async Task CancelDuringRegistration_LeavesNoSubscriptionAtMollie()
+    {
+        var (subscription, payment) = await PendingSubscription(trialDays: 0);
+        subscription.Status = SubscriptionStatus.Active;
+        subscription.CycleStartedAt = DateTimeOffset.UtcNow;
+        payment.MollieMandateId = "mdt_1";
+        await _db.SaveChangesAsync();
+        Mollie("paid");
+        CancelWhileRegistering(subscription.Id);
+
+        await Record.ExceptionAsync(() => _webhook.HandlePaymentAsync("tr_1"));
+
+        await _mollie.Received(1).CancelSubscriptionAsync("cst_1", "sub_late", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task CancelDuringRepriceRegistration_LeavesNoSubscriptionAtMollie()
+    {
+        var (subscription, payment) = await PendingSubscription(trialDays: 0);
+        subscription.Status = SubscriptionStatus.Active;
+        subscription.CycleStartedAt = DateTimeOffset.UtcNow;
+        payment.Status = "paid";
+        payment.MollieMandateId = "mdt_1";
+        await _db.SaveChangesAsync();
+        CancelWhileRegistering(subscription.Id);
+
+        await Record.ExceptionAsync(() => _engine.RepriceAsync("u1"));
+
+        await _mollie.Received(1).CancelSubscriptionAsync("cst_1", "sub_late", Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>Mollie accepts the registration while another context ends the subscription.</summary>
+    private void CancelWhileRegistering(long id)
+    {
+        var name = _dbName;
+        _mollie.CreateSubscriptionAsync(Arg.Any<string>(), Arg.Any<decimal>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string?>(),
+                Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<DateTimeOffset?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                using var other = TestDbContextFactory.Create(name);
+                await Engine(other).CancelSubscriptionAsync(
+                    await other.Subscriptions.SingleAsync(s => s.Id == id), immediately: true);
+                var response = Substitute.For<global::Mollie.Api.Models.Subscription.Response.SubscriptionResponse>();
+                response.Id = "sub_late";
+                return response;
+            });
+    }
+
+    [Fact]
+    public async Task EarlyEnd_WithAFailingRefundHandler_DoesNotReportTheRefundAsOwed()
+    {
+        MollieRefunds();
+        var subscription = await PaidCycle(_db, 11.89m);
+        _events.DispatchAsync(Arg.Any<RefundInitiated<string>>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("handler"));
+
+        var result = await _engine.CancelImmediatelyWithRefundAsync(subscription);
+
+        Assert.True(result.RefundedGross > 0m);
+        Assert.Equal(0m, result.UnrefundedNet);
+    }
+
+    [Fact]
+    public async Task EarlyEnd_WhenTheSecondRefundFails_ReportsTheFirstAsRefunded()
+    {
+        var subscription = await PaidCycle(_db, 5.95m, 5.95m);
+        _mollie.CreateRefundAsync(Arg.Any<string>(), Arg.Any<decimal>(), Arg.Any<string>(), Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(Refund("re_1")),
+                _ => Task.FromException<RefundResponse>(new FakeMollieException("refused", 422)));
+
+        var result = await _engine.CancelImmediatelyWithRefundAsync(subscription);
+
+        Assert.Equal(5.95m, result.RefundedGross);
+        Assert.InRange(result.UnrefundedNet, 0.01m, result.ValueNet - 4.99m);
     }
 }

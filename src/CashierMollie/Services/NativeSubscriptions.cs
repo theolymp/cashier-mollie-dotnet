@@ -3,6 +3,7 @@ using CashierMollie.Exceptions;
 using CashierMollie.Interfaces;
 using CashierMollie.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace CashierMollie.Services;
 
@@ -10,7 +11,7 @@ namespace CashierMollie.Services;
 /// The steps the MollieNative engine and the webhook share, so that a subscription registered
 /// at Mollie after a checkout and one registered directly by an upgrade are built the same way.
 /// </summary>
-internal static class NativeSubscriptions
+internal static partial class NativeSubscriptions
 {
     /// <summary>Metadata key carrying the local subscription id on the Mollie subscription.</summary>
     internal const string SubscriptionIdMetadataKey = "cashier_subscription_id";
@@ -223,6 +224,41 @@ internal static class NativeSubscriptions
         subscription.MollieSubscriptionId = response.Id;
         subscription.CycleAnchorDay = startDate.UtcDateTime.Day;
     }
+
+    /// <summary>
+    /// Saves the id of a subscription just registered at Mollie. If the save fails (a cancel got there
+    /// first, or the database is gone), the Mollie subscription is cancelled: with its id stored
+    /// nowhere it would charge every cycle with no way to stop it from here. Then rethrows.
+    /// </summary>
+    internal static async Task SaveRegistrationAsync<TKey>(DbContext db, IMollieClientService mollie,
+        Subscription<TKey> subscription, ILogger logger, CancellationToken ct) where TKey : IEquatable<TKey>
+    {
+        string registered = subscription.MollieSubscriptionId!;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (Exception)
+        {
+            try
+            {
+                await mollie.CancelSubscriptionAsync(subscription.MollieCustomerId!, registered,
+                    CancellationToken.None);
+            }
+            catch (Exception cancelEx)
+            {
+                LogOrphanedRegistration(logger, registered, subscription.Id, cancelEx);
+            }
+
+            throw;
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Critical,
+        Message = "Mollie subscription {MollieSubscriptionId} for subscription {SubscriptionId} is not stored "
+            + "and could not be cancelled; cancel it in the Mollie dashboard")]
+    private static partial void LogOrphanedRegistration(ILogger logger, string mollieSubscriptionId,
+        long subscriptionId, Exception ex);
 
     /// <summary>When the paid cycle of <paramref name="subscription"/> ends, from its anchor.</summary>
     internal static DateTimeOffset CycleEnd<TKey>(Subscription<TKey> subscription, DateTimeOffset cycleStartedAt,

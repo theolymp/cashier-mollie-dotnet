@@ -33,6 +33,14 @@ Not yet run against Mollie's test mode with this Mollie.Api version.
 - None of this has been run against Mollie's test mode.
 
 ### Fixed
+
+- An early end that collides with an upgrade (or a second early end) of the same subscription now
+  throws the concurrency conflict instead of refunding the unused days a second time.
+- A subscription registered at Mollie whose id cannot be stored, for example because it was
+  cancelled during the registration, is cancelled at Mollie again instead of charging unseen.
+- A throwing `RefundInitiated` handler no longer makes `RefundAsync` fail after the refund was made.
+  The event goes through the outbox. `EarlyEndResult` and `UpgradeResult` count the refunds that
+  succeeded when a later one fails.
 - A chargeback on a paid payment no longer overwrites `Payment.PaidAt`.
 - A payment created after a subscription ended is recognised by comparing instants. Before, the
   comparison was off by the host's UTC offset on a host that does not run on UTC.

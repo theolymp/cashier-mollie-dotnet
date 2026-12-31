@@ -261,7 +261,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             {
                 await NativeSubscriptions.StartAtMollieAsync(_mollieClient, _options, subscription,
                     mandateId, BillingCycle.After(now, _options), ct);
-                await _db.SaveChangesAsync(ct);
+                await NativeSubscriptions.SaveRegistrationAsync(_db, _mollieClient, subscription, _logger, ct);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
@@ -375,7 +375,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
 
     /// <summary>
     /// Saves a cancellation. The subscription sync can record the same stop between our call to
-    /// Mollie and this save; our end date then goes on top of it. Any other change still throws.
+    /// Mollie and this save; our end date then goes on top of it. Any other change throws.
     /// </summary>
     private async Task SaveCancellationAsync(Subscription<TKey> subscription, CancellationToken ct)
     {
@@ -387,9 +387,17 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         {
             var entry = _db.Entry(subscription);
             var stored = await entry.GetDatabaseValuesAsync(ct);
+            // Only the sync's write is taken over, told apart by the event it stores in the same save.
+            // Another writer (an upgrade, a second early end) has settled the unused days itself:
+            // overwriting it would refund them twice. Without the outbox the sync cannot be told
+            // apart, and the conflict is thrown.
+            string syncKey = FormattableString.Invariant(
+                $"SubscriptionCancelled:{subscription.Id}:{subscription.MollieSubscriptionId}:");
             if (stored?.GetValue<string>(nameof(Subscription<TKey>.Status)) != SubscriptionStatus.Cancelled
                 || stored.GetValue<string?>(nameof(Subscription<TKey>.MollieSubscriptionId))
-                    != subscription.MollieSubscriptionId)
+                    != subscription.MollieSubscriptionId
+                || !_options.Outbox.Enabled
+                || !await _db.OutboxEvents.AnyAsync(e => e.DedupKey.StartsWith(syncKey), ct))
             {
                 throw;
             }
@@ -698,7 +706,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         {
             await NativeSubscriptions.StartAtMollieAsync(_mollieClient, _options, subscription, mandateId,
                 BillingCycle.After(now, _options), ct);
-            await _db.SaveChangesAsync(ct);
+            await NativeSubscriptions.SaveRegistrationAsync(_db, _mollieClient, subscription, _logger, ct);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -720,9 +728,11 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             toRefundNet -= portion;
             try
             {
-                var (gross, left) = await RefundNetAsync(sub, portion, ct);
+                var (gross, left, failed) = await RefundNetAsync(sub, portion, ct);
                 refunded[sub.Id] = gross;
                 unrefunded += left;
+                if (failed)
+                    incomplete.Add($"Refund for subscription {sub.Id}");
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
@@ -771,7 +781,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     /// is refunded at the tax rate that payment was charged at.
     /// </summary>
     /// <returns>The gross amount refunded and the net amount that found no refundable payment.</returns>
-    private async Task<(decimal Gross, decimal LeftNet)> RefundNetAsync(Subscription<TKey> replaced,
+    private async Task<(decimal Gross, decimal LeftNet, bool Failed)> RefundNetAsync(Subscription<TKey> replaced,
         decimal net, CancellationToken ct)
     {
         var ownerSubs = await _db.Subscriptions
@@ -818,12 +828,22 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
                 coveredNet = Money.RoundCents(refundable / (1m + (rate / 100m)));
             }
 
-            await _refunds.RefundAsync(p, gross, $"Unused days of {replaced.Plan}", ct);
+            try
+            {
+                await _refunds.RefundAsync(p, gross, $"Unused days of {replaced.Plan}", ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                // What earlier payments returned stays counted; only the rest is reported as owed.
+                LogUpgradeStepFailed(replaced.Id, "refund part of the unused days", ex);
+                return (grossTotal, left, true);
+            }
+
             grossTotal += gross;
             left -= coveredNet;
         }
 
-        return (grossTotal, Math.Max(0m, left));
+        return (grossTotal, Math.Max(0m, left), false);
     }
 
     /// <inheritdoc />
@@ -862,6 +882,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
                         : now;
                 await NativeSubscriptions.StartAtMollieAsync(_mollieClient, _options, subscription,
                     mandateId, start < now ? now : start, ct);
+                await NativeSubscriptions.SaveRegistrationAsync(_db, _mollieClient, subscription, _logger, ct);
                 changed++;
                 continue;
             }
@@ -909,7 +930,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
 
         try
         {
-            var (gross, left) = await RefundNetAsync(subscription, value, ct);
+            var (gross, left, _) = await RefundNetAsync(subscription, value, ct);
             if (left > 0m)
                 LogUnrefundedSurplus(subscription.Id, left);
             return new EarlyEndResult(days, value, gross, left);

@@ -618,6 +618,37 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             throw;
         }
 
-        await _db.SaveChangesAsync(ct);
+        try
+        {
+            await NativeSubscriptions.SaveRegistrationAsync(_db, _mollieClient, subscription, _logger, ct);
+        }
+        catch (Exception)
+        {
+            await ReleaseClaimAsync(subscription);
+            throw;
+        }
     }
+
+    /// <summary>After a registration that was cancelled again: frees the claim for Mollie's retry.</summary>
+    private async Task ReleaseClaimAsync(Subscription<TKey> subscription)
+    {
+        try
+        {
+            var entry = _db.Entry(subscription);
+            await entry.ReloadAsync(CancellationToken.None);
+            if (subscription.MollieSubscriptionId != NativeSubscriptions.RegisteringMarker)
+                return;
+            subscription.MollieSubscriptionId = null;
+            await _db.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            // The claim goes stale and is taken over then.
+            LogClaimNotReleased(subscription.Id, ex);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "The registration claim on subscription {SubscriptionId} could not be released")]
+    private partial void LogClaimNotReleased(long subscriptionId, Exception ex);
 }
