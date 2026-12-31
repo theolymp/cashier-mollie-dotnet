@@ -444,6 +444,12 @@ pending refunds, whether the refund list returns metadata and failed refunds, an
 refund 409 behaves. Also open: a refund Mollie reports as `failed` after it was recorded stays
 counted, and there is no API to discard an unresolved request (README says how by hand).
 
+### `SubscriptionCancelled` can arrive twice (open, low)
+
+If the subscription sync records a stop between the cancel call to Mollie and the save,
+`MollieBillingEngine` keeps its own end date and still dispatches `SubscriptionCancelled`, although
+the sync already stored the same event in the outbox. A handler has to tolerate the repeat.
+
 ## API surface
 
 ### No event, hook or option without an effect (closed 2026-12-28)
