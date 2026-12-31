@@ -155,11 +155,17 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             ? molliePayment.AmountChargedBack.Value
             : null;
 
+        // Money refunded at Mollie. Our own refunds are booked before Mollie is asked for them
+        // (RefundService), so anything above the stored amount was refunded somewhere else.
+        decimal? mollieRefundedAmount = molliePayment.AmountRefunded?.Value;
+
         // Check if there's anything new to process
         bool statusChanged = localPayment.Status != molliePayment.Status;
         bool hasNewChargeback = mollieChargebackAmount > localPayment.AmountChargedBack;
 
-        if (!statusChanged && !hasNewChargeback)
+        bool hasNewRefund = mollieRefundedAmount > localPayment.AmountRefunded;
+
+        if (!statusChanged && !hasNewChargeback && !hasNewRefund)
         {
             // A repeat of a paid webhook still finishes a registration that failed the first
             // time: Mollie retries the webhook when we answer with an error, and the status was
@@ -182,7 +188,8 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         localPayment.Status = molliePayment.Status ?? localPayment.Status;
         localPayment.MollieMandateId = molliePayment.MandateId ?? localPayment.MollieMandateId;
 
-        if (molliePayment.Status == "paid")
+        // Only on a change: a refund or chargeback on a paid payment leaves it "paid".
+        if (statusChanged && molliePayment.Status == "paid")
         {
             localPayment.PaidAt = DateTimeOffset.UtcNow;
         }
@@ -268,6 +275,13 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             subscription.EndsAt = DateTimeOffset.UtcNow;
         }
 
+        // Cancelled while its checkout was open, and paid all the same: nothing starts.
+        bool paidAfterCancellation = statusChanged && molliePayment.Status == "paid" && !isCyclePayment
+            && subscription is { Status: SubscriptionStatus.Cancelled, CycleStartedAt: null }
+            && localPayment.SettlesPaymentId == null
+            && !await _db.Payments.AnyAsync(p => p.SubscriptionId == subscription.Id && p.Id != localPayment.Id
+                && p.Status == "paid", ct);
+
         // The events of this status change are stored in the same save as the change. A repeat of
         // the webhook sees the stored status as nothing new and records nothing, so an event stored
         // in a later save was lost when the process stopped between the two. Only for a status
@@ -288,6 +302,12 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         {
             await Outbox.RecordAsync(new OrderPaymentFailed<TKey>(localPayment, subscription, localPayment.OwnerId),
                 $"OrderPaymentFailed:{localPayment.Id}:{molliePayment.Status}", ct, withStateSave: true);
+        }
+
+        if (paidAfterCancellation)
+        {
+            await Outbox.RecordAsync(new FirstPaymentPaidAfterCancellation<TKey>(localPayment, subscription!, localPayment.OwnerId),
+                $"FirstPaymentPaidAfterCancellation:{localPayment.Id}", ct, withStateSave: true);
         }
 
         if (subscription != null && wasPending)
@@ -328,6 +348,19 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
                     localPayment.Currency, localPayment.OwnerId),
                 FormattableString.Invariant($"ChargebackReceived:{localPayment.Id}:{mollieChargebackAmount.Value}"), ct,
                 withStateSave: true);
+            await _db.SaveChangesAsync(ct);
+        }
+
+        if (mollieRefundedAmount != null && mollieRefundedAmount > localPayment.AmountRefunded)
+        {
+            decimal newRefund = mollieRefundedAmount.Value - localPayment.AmountRefunded;
+            localPayment.AmountRefunded = mollieRefundedAmount.Value;
+            await Outbox.RecordAsync(new ExternalRefundReceived<TKey>(localPayment, newRefund,
+                    localPayment.Currency, localPayment.OwnerId),
+                FormattableString.Invariant($"ExternalRefundReceived:{localPayment.Id}:{mollieRefundedAmount.Value}"), ct,
+                withStateSave: true);
+            // AmountRefunded is a concurrency token: a refund booked meanwhile fails this save,
+            // and Mollie repeats the webhook.
             await _db.SaveChangesAsync(ct);
         }
     }

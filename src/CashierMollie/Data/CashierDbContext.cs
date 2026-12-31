@@ -172,7 +172,7 @@ public static class CashierModelBuilderExtensions
         modelBuilder.Entity<Payment<TKey>>(entity =>
         {
             entity.Property(e => e.Amount).HasPrecision(MoneyPrecision, MoneyScale);
-            entity.Property(e => e.AmountRefunded).HasPrecision(MoneyPrecision, MoneyScale);
+            entity.Property(e => e.AmountRefunded).HasPrecision(MoneyPrecision, MoneyScale).IsConcurrencyToken();
             entity.Property(e => e.AmountChargedBack).HasPrecision(MoneyPrecision, MoneyScale);
             entity.Property(e => e.AmountNet).HasPrecision(MoneyPrecision, MoneyScale);
             entity.Property(e => e.TaxRatePercent).HasPrecision(MoneyPrecision, MoneyScale);

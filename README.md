@@ -87,7 +87,7 @@ CashierMollie provides a fluent, expressive API for managing [Mollie](https://ww
 - **Chargeback detection** -- automatic tracking and events for chargebacks
 - **Invoices** -- not built. Create them in your `OrderPaymentPaid<TKey>` handler.
 - **Webhook handling** -- opt-in middleware for automatic processing of Mollie payment notifications
-- **Event system** -- 25 domain events via pluggable `ICashierEventDispatcher`
+- **Event system** -- 28 domain events via pluggable `ICashierEventDispatcher`
 - **EF Core integration** -- 9 entities across 9 tables with a single `ModelBuilder` extension
 - **Generic owner key** -- supports `string`, `int`, `Guid`, or any `IEquatable<TKey>` type for your user model
 - **Dependency injection** -- first-class ASP.NET Core DI support with a single `AddCashierMollie<TKey>()` call
@@ -367,6 +367,23 @@ To cancel immediately without a grace period:
 ```csharp
 await _cashier.CancelImmediatelyAsync(user, "default");
 ```
+
+### Cancelling before the first payment
+
+A `Pending` subscription ends at once, without a grace period or trial, and an ended subscription
+cannot be resumed. The Mollie checkout stays open: if it is paid, no subscription starts and
+`FirstPaymentPaidAfterCancellation<TKey>` is dispatched, so that you can refund it.
+
+### Subscriptions Mollie stops by itself
+
+Mollie has no webhook for a subscription it cancels or suspends, for example after a mandate was
+revoked. On `MollieNative`, set `CashierMollie:SubscriptionSync:Enabled` to compare every active
+subscription with Mollie once a day (one API call each). `canceled` and `completed` cancel it
+locally at the end of the paid cycle. `suspended` sets it to `paused` (no access) until Mollie
+reports it active again. A paused subscription can be cancelled. The library sets `paused` only
+here, so do not set it yourself while the sync runs. Without the sync the local status stays as it
+is. A renewal that was still being collected when Mollie stopped the subscription does not extend
+the end date.
 
 ### Resuming subscriptions
 
@@ -746,6 +763,13 @@ var refund = await refundService.RefundAsync(payment, 10.00m, "Partial refund");
 var fullRefund = await refundService.RefundCompletelyAsync(payment);
 ```
 
+**Refunds made elsewhere.** The payment webhook compares Mollie's refunded amount with
+`Payment.AmountRefunded` and dispatches `ExternalRefundReceived<TKey>` for the difference.
+`RefundAsync` therefore books the amount before it asks Mollie, and takes it back when Mollie refuses
+or shows no refund after a failed call. Limits: a refund that Mollie later reports as `failed` stays
+counted, and so does one whose booking could not be taken back (logged as an error). Such an amount
+blocks a new refund through the library and hides a later external one of the same size.
+
 ## Payment Method Update
 
 Allow users to update their payment method:
@@ -953,6 +977,9 @@ the webhook found no local row for it.
 | `CreditApplied<TKey>` | Credit was consumed from owner's balance |
 | `RefundInitiated<TKey>` | A refund was initiated |
 | `ChargebackReceived<TKey>` | A chargeback was received |
+| `ExternalRefundReceived<TKey>` | A refund made outside `IRefundService`, for example in the Mollie dashboard; carries only the newly refunded amount. No subscription is changed |
+| `FirstPaymentPaidAfterCancellation<TKey>` | A first payment was paid although its subscription had been cancelled. Nothing starts and nothing is refunded: that is yours. `OrderPaymentPaid` fires too |
+| `SubscriptionStoppedAtMollie<TKey>` | The [subscription sync](#subscriptions-mollie-stops-by-itself) found a subscription that Mollie stopped itself |
 | `OrderCreated<TKey>` | A new order was created |
 | `OrderProcessed<TKey>` | Dispatched when the `Managed` engine has billed an order item and written the order header for it. Carries the order id. Never dispatched before 0.5.0, because nothing created an order header outside one-off charges. |
 | `ChargeRecordingFailed<TKey>` | `Managed` engine: Mollie accepted a charge for an order item, but storing it locally failed. Carries the order item, subscription, Mollie payment id, amount and currency. The item stays due and no `OrderPaymentFailed` is dispatched; alert an operator and reconcile against Mollie. |
@@ -1085,6 +1112,12 @@ make a second subscription; the event is retried. With the outbox off the except
 ## Database Schema
 
 CashierMollie creates nine tables via the `ApplyCashierMollie<TKey>()` model builder extension:
+
+### Upgrading: `AmountRefunded` is a concurrency token (unreleased)
+
+`cashier_payments.AmountRefunded` is now an EF concurrency token. The table does not change and no
+migration is needed; your next migration only updates the model snapshot. Code of your own that saves
+a stale `Payment<TKey>` over a newer refunded amount now gets a `DbUpdateConcurrencyException`.
 
 ### Upgrading from 0.6.0-beta.10: one-off charges need a key and a table
 
@@ -1412,6 +1445,8 @@ All settings are bound from the `CashierMollie` section in your configuration:
 | `Dunning:ReminderDays` | `int[]` | `[3, 7]` | Days after `PastDueSince` on which `DunningReminderDue` is dispatched |
 | `Dunning:CancelAfterDays` | `int` | `14` | Day on which the subscription is cancelled (at Mollie on MollieNative, locally on Managed) |
 | `Dunning:CheckInterval` | `TimeSpan` | `"01:00:00"` | How often the dunning job runs |
+| `SubscriptionSync:Enabled` | `bool` | `false` | Asks Mollie for the status of every active subscription (`MollieNative` only). See [Subscriptions Mollie stops by itself](#subscriptions-mollie-stops-by-itself) |
+| `SubscriptionSync:CheckInterval` | `TimeSpan` | `"1.00:00:00"` | How often that job runs |
 | `PaymentMethodUpdateRedirectUrl` | `string` | `"/billing/payment-method-updated"` | Redirect URL after payment method update |
 
 The dunning clock is the registered `TimeProvider` (default `TimeProvider.System`). Register a

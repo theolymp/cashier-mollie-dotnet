@@ -92,6 +92,9 @@ public class CashierMollieOptions
     /// </summary>
     public DunningOptions Dunning { get; set; } = new();
 
+    /// <summary>The job that compares local subscriptions with their status at Mollie.</summary>
+    public SubscriptionSyncOptions SubscriptionSync { get; set; } = new();
+
     /// <summary>
     /// How the webhook hands its events to <see cref="Interfaces.ICashierEventDispatcher"/>: through
     /// the <c>cashier_outbox_events</c> table (default), so an event whose handler throws is
@@ -190,4 +193,17 @@ public enum BillingInterval
 
     /// <summary><see cref="CashierMollieOptions.CycleDays"/> days.</summary>
     Days,
+}
+
+/// <summary>
+/// Mollie has no webhook for a subscription it stops itself (a revoked mandate, for example). This
+/// job asks Mollie for the status of every local active subscription. MollieNative only.
+/// </summary>
+public class SubscriptionSyncOptions
+{
+    /// <summary>Runs the job. Off by default: it makes one Mollie call per subscription and pass.</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>Time between two passes. Default: one day.</summary>
+    public TimeSpan CheckInterval { get; set; } = TimeSpan.FromDays(1);
 }
