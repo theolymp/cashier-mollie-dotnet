@@ -29,6 +29,18 @@ public interface IRefundService<TKey> where TKey : IEquatable<TKey>
     /// </summary>
     Task<int> ResumePendingAsync(CancellationToken ct = default);
 
+    /// <summary>
+    /// Gives up a refund that was reported with <c>RefundUnresolved</c>: its booking is released and
+    /// the key is used up. Call it only after checking in the Mollie dashboard that the refund was
+    /// not made. A request held up somewhere can still reach Mollie afterwards, so this is never
+    /// done automatically. Returns the refund, and discards nothing, if Mollie lists it; else null.
+    /// <b>Warning:</b> a new refund with a new key after discarding pays twice if the discarded
+    /// request still arrives at Mollie, for example from a process that was suspended while sending.
+    /// Stop or restart such processes first.
+    /// </summary>
+    Task<Refund<TKey>?> DiscardPendingAsync(Payment<TKey> payment, string idempotencyKey,
+        CancellationToken ct = default);
+
     /// <summary>Gets a refund by its local ID.</summary>
     Task<Refund<TKey>?> GetRefundAsync(long refundId, CancellationToken ct = default);
 

@@ -58,6 +58,12 @@ public class RefundRequest<TKey> : IHasTimestamps, IHasConcurrencyToken where TK
     /// <summary>When <c>RefundUnresolved</c> was raised for this request.</summary>
     public DateTimeOffset? ReportedAt { get; set; }
 
+    /// <summary>
+    /// When a person gave the request up (<c>DiscardPendingAsync</c>). Its booking is released and
+    /// the row stays, so that the same key never pays later.
+    /// </summary>
+    public DateTimeOffset? DiscardedAt { get; set; }
+
     /// <summary>When this record was created.</summary>
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 

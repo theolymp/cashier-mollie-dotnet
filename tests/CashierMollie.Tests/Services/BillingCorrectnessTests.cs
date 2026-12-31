@@ -357,8 +357,10 @@ public sealed class BillingCorrectnessTests : IDisposable
         Assert.Equal(0m, (await db.Payments.AsNoTracking().SingleAsync()).AmountRefunded);
     }
 
-    [Fact]
-    public async Task CancelImmediately_SurvivesTheSyncSeeingTheCancellationFirst()
+    [Theory]
+    [InlineData(true, 2)] // the sync could not know the immediate end, so ours is sent too
+    [InlineData(false, 1)]
+    public async Task Cancel_SurvivesTheSyncSeeingTheCancellationFirst(bool immediately, int events)
     {
         string name = Guid.NewGuid().ToString();
         using var mine = TestDbContextFactory.Create(name);
@@ -384,11 +386,13 @@ public sealed class BillingCorrectnessTests : IDisposable
             Assert.Equal(1, await sync.ProcessAsync());
         });
 
-        await engine.CancelSubscriptionAsync(subscription, immediately: true);
+        await engine.CancelSubscriptionAsync(subscription, immediately);
 
         var stored = await other.Subscriptions.AsNoTracking().SingleAsync();
-        Assert.True(stored.IsEnded());
+        Assert.Equal(immediately, stored.IsEnded());
         Assert.Equal(SubscriptionStatus.Cancelled, stored.Status);
+        await _events.Received(events).DispatchAsync(Arg.Any<SubscriptionCancelled<string>>(),
+            Arg.Any<CancellationToken>());
     }
 
     private sealed class ConflictOnce : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor

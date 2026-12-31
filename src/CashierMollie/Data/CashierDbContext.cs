@@ -202,6 +202,8 @@ public static class CashierModelBuilderExtensions
         modelBuilder.Entity<Refund<TKey>>(entity =>
         {
             entity.ToTable("cashier_refunds");
+            // So that two instances cannot both release the booking of a failed refund.
+            entity.Property(e => e.Status).IsConcurrencyToken();
             entity.HasIndex(e => e.OwnerId);
             entity.HasIndex(e => e.MollieRefundId).IsUnique();
             entity.HasOne(e => e.Payment)

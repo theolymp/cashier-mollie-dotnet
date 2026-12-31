@@ -772,23 +772,31 @@ starting `cashier:` belong to the library.
 
 **Crash safety.** The request is stored in `cashier_refund_requests`, and the amount booked on the
 payment, in one save before Mollie is called. Mollie gets an `Idempotency-Key` and the refund
-metadata `cashier_refund`. Mollie keeps the key for one hour only, so a repeat first lists the
-payment's refunds and records the one carrying that metadata; only if there is none, and five
-minutes have passed, is it sent again. Do not call `RefundAsync` inside a database transaction
-(it throws).
+metadata `cashier_refund`. **A stored request is sent at most once.** A repeat lists the payment's
+refunds and records the one carrying that metadata; it does not send again, because Mollie keeps
+the key for one hour only and a sender held up for longer could still deliver its request. A request
+is sent later only if it was never sent, or if the attempt certainly changed nothing (rejected
+credentials, rate limit, no connection). Do not call `RefundAsync` inside a database transaction (it
+throws).
 
 **Unclear outcome.** `RefundPendingException` means the refund is stored and booked, but not
 confirmed. Do not refund it by other means: repeat with the same key, or wait for the recovery job
-(`RefundRecovery`, on by default, every five minutes; every instance may run it). Only a refusal of
-the first attempt removes the request and the booking.
+(`RefundRecovery`, on by default, every five minutes; every instance may run it).
 
-`RefundUnresolved<TKey>` is raised once, and nothing is sent, when a resend could pay twice (the
-payment shows more refunded at Mollie than can be told apart) or the request is older than a day
-and Mollie lists no such refund. The amount stays booked. Check the Mollie dashboard; if the refund
-was not made, delete that row from `cashier_refund_requests` and subtract its amount from
-`Payment.AmountRefunded`. `RefundFailed<TKey>` reports a refund the recovery found `failed` or
-`canceled`, or one Mollie refused when the job sent it; its booking is released. A reported request
-is only looked for afterwards, never sent again.
+`RefundUnresolved<TKey>` is raised once when a person has to decide: Mollie still lists no refund a
+day after the request, or the payment shows more refunded than can be told apart. **This includes a
+process that died just before or during the call: that refund is not made until you act.** The
+amount stays booked. Check the Mollie dashboard. If the refund was not made, call
+`DiscardPendingAsync(payment, key)` with the key from the event, then refund again with a new key.
+It releases the booking and uses up the old key; if Mollie lists the refund after all, it records it
+instead. A request still on its way can arrive after you discarded it: it is then booked again and
+logged, but if you have refunded again meanwhile, the customer is paid twice. Do not delete rows of
+`cashier_refund_requests` yourself.
+
+`RefundFailed<TKey>` reports a refund that is `failed` or `canceled` at Mollie, or that Mollie
+refused when the job sent it; its booking is released. Its key stays used: refund again with a new
+one. The recovery job and the payment webhook ask Mollie about recorded refunds that are still
+`queued`, `pending` or `processing`.
 
 The refunds of `CancelImmediatelyWithRefundAsync` and of an upgrade are stored in the same save as
 the end of the old subscription. What is not confirmed yet is reported as `PendingGross`, not as
@@ -796,8 +804,17 @@ the end of the old subscription. What is not confirmed yet is reported as `Pendi
 
 **Refunds made elsewhere.** The payment webhook compares Mollie's refunded amount, plus the open
 requests Mollie does not list, with `Payment.AmountRefunded` and dispatches
-`ExternalRefundReceived<TKey>` for the difference. A refund that Mollie reports as `failed` after it
-was recorded stays counted.
+`ExternalRefundReceived<TKey>` for the difference.
+
+**Limits.** Check these in your dashboard:
+
+- A refund stays counted if it failed and Mollie no longer returns it, if it turned `failed` after
+  it was `refunded`, or if it was recorded by a version before 0.6.0. The payment then looks more
+  refunded than it is, and a new refund of that amount is refused.
+- A `MollieOptions.RetryPolicy` that repeats requests also repeats the refund call. A retry that
+  runs more than an hour after the first attempt can pay twice; do not retry `POST` requests there.
+- A process held up for good between storing and sending leaves a refund that is never made. You
+  learn of it through `RefundUnresolved<TKey>` only, so handle that event.
 
 Not measured against Mollie's test mode.
 

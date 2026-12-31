@@ -439,16 +439,28 @@ webhook (the documentation names refunds, not where they were made).
 recovery job finds the refund by its metadata (design/refund-recovery.md). Tests:
 `Services/RefundRecoveryTests`, Mollie faked, SQLite.
 
-Open, **not checked against Mollie's test mode**: whether `amountRefunded` includes queued and
-pending refunds, whether the refund list returns metadata and failed refunds, and how the duplicate
-refund 409 behaves. Also open: a refund Mollie reports as `failed` after it was recorded stays
-counted, and there is no API to discard an unresolved request (README says how by hand).
+Closed since: a request is sent at most once (a sender held up past the hour of the
+`Idempotency-Key` cannot pay twice), `DiscardPendingAsync` gives up a reported request, and a
+recorded refund that fails releases its booking.
 
-### `SubscriptionCancelled` can arrive twice (open, low)
+Still open, with the consequence for the user (README "Limits"):
 
-If the subscription sync records a stop between the cancel call to Mollie and the save,
-`MollieBillingEngine` keeps its own end date and still dispatches `SubscriptionCancelled`, although
-the sync already stored the same event in the outbox. A handler has to tolerate the repeat.
+- A request lost before or during the send is not made automatically; a person decides after a day.
+- A discarded request still under way can arrive later; with a second refund made meanwhile the
+  customer is paid twice. Cannot be closed locally.
+- A retry policy on the Mollie client repeats the refund call inside one send.
+- Stays counted: a failed refund Mollie no longer returns, one that fails after `refunded`, and rows
+  from before 0.6.0.
+
+**Not checked against Mollie's test mode**: whether `amountRefunded` includes queued and pending
+refunds, whether the refund list returns metadata and failed refunds, which status `GET refund`
+returns for failed and canceled ones, and whether `refunded` can turn `failed`.
+
+### `SubscriptionCancelled` can arrive twice on an immediate cancel (open, low)
+
+If the subscription sync records the stop first, it stores the event with the end of the paid cycle,
+and `CancelImmediately` dispatches its own with the immediate end. A handler has to tolerate the
+repeat. An ordinary cancellation no longer repeats it.
 
 ## API surface
 

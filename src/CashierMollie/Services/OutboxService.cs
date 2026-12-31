@@ -141,6 +141,24 @@ public partial class OutboxService<TKey> where TKey : IEquatable<TKey>
         _recorded.Add(new Recorded(row, @event, withStateSave));
     }
 
+    /// <summary>How many events are held for dispatch; a mark for <see cref="DropRecordedSince"/>.</summary>
+    internal int RecordedCount => _recorded.Count;
+
+    /// <summary>
+    /// Drops the events recorded after the mark, because the state they report was not saved.
+    /// Detaching their rows alone would still leave them to be dispatched.
+    /// </summary>
+    internal void DropRecordedSince(int mark)
+    {
+        foreach (var dropped in _recorded.Skip(mark).Where(r => r.Row != null))
+        {
+            if (_db.Entry(dropped.Row!).State == EntityState.Added)
+                _db.Entry(dropped.Row!).State = EntityState.Detached;
+        }
+
+        _recorded.RemoveRange(mark, _recorded.Count - mark);
+    }
+
     /// <summary>
     /// Saves what was recorded and dispatches it, in the order recorded. A handler that throws is
     /// logged and its event tried again later; the events after it are dispatched anyway. With the
