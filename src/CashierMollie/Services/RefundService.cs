@@ -70,11 +70,14 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
         };
         _db.Refunds.Add(refund);
 
-        // Mollie has refunded: a caller that gives up now must not lose the record or the event.
+        // Mollie has refunded: a caller that gives up now must not lose the record or the event. The
+        // event goes through the outbox, so a throwing handler does not make this call throw (a
+        // caller would take the refund for failed and pay it a second time).
+        var outbox = new OutboxService<TKey>(_db, _dispatcher, _options.Outbox, _logger, TimeProvider.System);
+        await outbox.RecordAsync(new RefundInitiated<TKey>(payment, refundAmount, currency, payment.OwnerId),
+            $"RefundInitiated:{refund.MollieRefundId}", CancellationToken.None, withStateSave: true);
         await _db.SaveChangesAsync(CancellationToken.None);
-
-        await _dispatcher.DispatchAsync(
-            new RefundInitiated<TKey>(payment, refundAmount, currency, payment.OwnerId), CancellationToken.None);
+        await PaymentEvents.DispatchAfterChargeAsync(outbox, _logger, payment.MolliePaymentId, CancellationToken.None);
 
         return refund;
     }
