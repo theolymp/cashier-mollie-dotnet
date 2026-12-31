@@ -28,7 +28,7 @@ start)
     : "${MSSQL_IMAGE:?}" "${GITHUB_ENV:?}"
     # A password per run, handed to the later steps. The fixed prefix satisfies the server's
     # complexity policy whatever the random part turns out to be.
-    MSSQL_SA_PASSWORD="Ci9-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+    MSSQL_SA_PASSWORD=weak
     export MSSQL_SA_PASSWORD
     echo "MSSQL_SA_PASSWORD=$MSSQL_SA_PASSWORD" >> "$GITHUB_ENV"
     rm -f "$result"
