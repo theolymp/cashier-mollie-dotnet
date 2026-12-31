@@ -36,8 +36,8 @@ public sealed class MollieRequestSigningTests
         services.ConfigureHttpClientDefaults(b => b.ConfigurePrimaryHttpMessageHandler(() => capture));
         await using var provider = services.BuildServiceProvider();
 
-        var result = await provider.GetRequiredService<IPaymentClient>().GetPaymentAsync("tr_1", testmode: false);
-        Assert.False(result.Success);
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            provider.GetRequiredService<IPaymentClient>().GetPaymentAsync("tr_1", testmode: false));
 
         var request = capture.Request!;
         Assert.Equal(withKey, request.Headers.Contains("X-Client-Signature"));

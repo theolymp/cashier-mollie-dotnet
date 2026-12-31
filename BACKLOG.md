@@ -508,8 +508,9 @@ A configured format that is unusable (`{1}`, an unbalanced brace) or longer than
 column leaves `Number` null and logs it. The charge has already happened by then: throwing would be
 caught by the loop's handler and reported as a **failed payment for a successful charge**.
 
-**The invoice hook this left behind is removed**, see "No event, hook or option without an effect"
-above: `IInvoiceGenerator<TKey>` was never called. Invoices are created from the events.
+**The invoice hook this left behind is decided**, in the entry above: it is not called, and it goes
+at the next major. It could not simply be wired here because calling it needs the generator injected
+into the engine -- a parameter on a **public constructor**, which is not additive.
 
 ### Plan price resolution
 
@@ -942,17 +943,16 @@ tag was enough (attempt 3 of that run published; attempt 2 was cancelled), so no
 spent. When checking such a name from outside, a 404 on the profile page means "no such account"
 only because a profile without packages still returns 200.
 
-### Mollie.Api 5: migrated to 5.1.1, not yet run against test mode (2026-12-31)
+### Mollie.Api 5: its own step, not part of a beta (Root 2026-12-12)
 
-Replaces Dependabot PR #55. `IMollieClientService` keeps its signatures: `MollieClientService`
-unwraps every `MollieResult` with `EnsureSuccess()`, and rounds amounts itself, because 5.x sends
-them as given. `MollieWireTests` and `MollieAmountWireFormatTests` drive the real Mollie.Api clients
-over a recording HTTP handler; they were green on 4.20.0 first and are unchanged on 5.1.1.
-
-**Open, not checked:** nothing was run against Mollie's test mode with 5.x. The wire tests answer
-with hand-written response bodies, so they do not show that Mollie's real responses carry every
-member 5.x declares `required` (a missing one is a `JsonException`). **Repeat the test-mode run
-before 0.6.0 final.**
+Dependabot PR #55 (4.20.0 -> 5.1.1) does not compile (run 49003279321). The breaks, measured from
+its errors: every client call returns `MollieResult<T>` instead of the response (16x payments, 8x
+subscriptions, 8x refunds, 8x list `.Links`); `Amount` takes `decimal` where we parse strings (12x
+CS1503, 8x `CultureInfo` overloads); dates are `DateOnly?` (8x); new `required` members in
+`FakeMollieClient`. Every amount this library sends goes through these types, so the step needs the
+pinned wire-amount tests green **unchanged**, a CHANGELOG entry for consumers (the public
+`IMollieClientService` returns Mollie.Api types, so this is a breaking change for anyone who
+implements or calls it), and a version of its own. PR #55 stays open as the tracker.
 
 ### Dependency updates: Dependabot, plus a monthly check of the service images (2026-12-12)
 
@@ -983,6 +983,7 @@ The config follows the fleet's rule set: patch, minor, digest and lock-file main
 automatically, **majors get a PR of their own without dashboard approval** (approval would create
 no PR at all), and EF Core, Npgsql and the Pkcs CVE pin are held below 11 and the SDK below 12
 (ADR-0016). Majors open today, measured 2026-11-12, all left out of the manual bump on purpose:
+`Mollie.Api` 5.x (touches every amount we send, so the wire-format tests are its review),
 `Microsoft.NET.Test.Sdk` 18, `coverlet.collector` 10, `NSubstitute` 6, `xunit.runner.visualstudio`
 4.
 

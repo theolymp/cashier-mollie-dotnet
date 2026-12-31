@@ -11,7 +11,6 @@ using Mollie.Api.Models.Payment.Response;
 using Mollie.Api.Models.Subscription.Request;
 using Mollie.Api.Models.Subscription.Response;
 using NSubstitute;
-using static CashierMollie.Tests.TestHelpers.MollieStubs;
 
 namespace CashierMollie.Tests.Services;
 
@@ -42,10 +41,10 @@ public class MetadataReachesMollieTests : IDisposable
 
         _payments.CreatePaymentAsync(Arg.Any<PaymentRequest>(), Arg.Any<bool>(),
                 Arg.Any<CancellationToken>())
-            .Returns(Ok(Substitute.For<PaymentResponse>()));
+            .Returns(Substitute.For<PaymentResponse>());
         _subscriptions.CreateSubscriptionAsync(Arg.Any<string>(), Arg.Any<SubscriptionRequest>(),
                 Arg.Any<CancellationToken>())
-            .Returns(Ok(Substitute.For<SubscriptionResponse>()));
+            .Returns(Substitute.For<SubscriptionResponse>());
     }
 
     private PaymentRequest CapturedPayment() =>
