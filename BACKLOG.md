@@ -433,6 +433,16 @@ to measure there: does `amountRefunded` include a pending refund and drop when o
 `suspended` subscription become active again after a new mandate; does a dashboard refund call the
 webhook (the documentation names refunds, not where they were made).
 
+### A refund can be booked without its record (2026-12-31, open)
+
+`RefundAsync` saves the amount, then calls Mollie, then saves the `Refund` row. A process that stops
+in between leaves the amount booked without row or `RefundInitiated`; if Mollie never got the call,
+that amount cannot be refunded through the library. A call cancelled or failed with an unclear
+outcome is taken back only if Mollie shows exactly the recorded refunds, otherwise it stays booked
+and an error is logged; it also stays booked on a payment with a refund made outside the library or a
+failed refund row. Closing this needs a pending row written before the call and an idempotency
+key, which is a schema change.
+
 ## API surface
 
 ### No event, hook or option without an effect (closed 2026-12-28)

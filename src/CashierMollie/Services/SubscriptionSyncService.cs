@@ -26,6 +26,7 @@ public partial class SubscriptionSyncService<TKey> where TKey : IEquatable<TKey>
     private readonly ICashierEventDispatcher _eventDispatcher;
     private readonly CashierMollieOptions _options;
     private readonly ILogger<SubscriptionSyncService<TKey>> _logger;
+    private readonly TimeProvider _time = TimeProvider.System;
 
     /// <summary>Initializes a new instance of <see cref="SubscriptionSyncService{TKey}"/>.</summary>
     public SubscriptionSyncService(CashierDbContext<TKey> db, IMollieClientService mollie,
@@ -37,6 +38,16 @@ public partial class SubscriptionSyncService<TKey> where TKey : IEquatable<TKey>
         _eventDispatcher = eventDispatcher;
         _options = options.Value;
         _logger = logger;
+    }
+
+    /// <summary>As the constructor without it, with the clock of the dunning schedule.</summary>
+    public SubscriptionSyncService(CashierDbContext<TKey> db, IMollieClientService mollie,
+        ICashierEventDispatcher eventDispatcher, IOptions<CashierMollieOptions> options,
+        ILogger<SubscriptionSyncService<TKey>> logger, TimeProvider time)
+        : this(db, mollie, eventDispatcher, options, logger)
+    {
+        ArgumentNullException.ThrowIfNull(time);
+        _time = time;
     }
 
     /// <summary>Runs one pass. Returns how many subscriptions it changed.</summary>
@@ -85,7 +96,7 @@ public partial class SubscriptionSyncService<TKey> where TKey : IEquatable<TKey>
         string status = atMollie.Status?.ToLowerInvariant() ?? string.Empty;
         bool paused = subscription.Status == SubscriptionStatus.Paused;
         var now = DateTimeOffset.UtcNow;
-        var outbox = new OutboxService<TKey>(_db, _eventDispatcher, _options.Outbox, _logger, TimeProvider.System);
+        var outbox = new OutboxService<TKey>(_db, _eventDispatcher, _options.Outbox, _logger, _time);
         string key = FormattableString.Invariant($"{subscription.Id}:{subscription.MollieSubscriptionId}:{now.UtcTicks}");
 
         if (status is "canceled" or "completed")
@@ -106,6 +117,20 @@ public partial class SubscriptionSyncService<TKey> where TKey : IEquatable<TKey>
             subscription.Status = SubscriptionStatus.Paused;
             await outbox.RecordAsync(new SubscriptionStoppedAtMollie<TKey>(subscription, status, subscription.OwnerId),
                 $"SubscriptionStoppedAtMollie:{key}", ct, withStateSave: true);
+        }
+        else if (status == "active" && paused
+            && await NativeSubscriptions.OutstandingAsync(_db, subscription.Id, ct) is { Count: > 0 } outstanding)
+        {
+            // A charge failed while it was paused (the webhook locks only active ones): the debt
+            // locks it now, as it would have then.
+            subscription.Status = SubscriptionStatus.PastDue;
+            subscription.PastDueSince = _time.GetUtcNow();
+            subscription.DunningRemindersSent = 0;
+            bool neverPaid = !await _db.Payments.AnyAsync(
+                p => p.SubscriptionId == subscription.Id && p.Status == "paid", ct);
+            await outbox.RecordAsync(
+                new SubscriptionPastDue<TKey>(subscription, outstanding[^1], subscription.OwnerId) { NeverPaid = neverPaid },
+                $"SubscriptionPastDue:{key}", ct, withStateSave: true);
         }
         else if (status == "active" && paused)
         {

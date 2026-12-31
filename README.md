@@ -380,7 +380,8 @@ Mollie has no webhook for a subscription it cancels or suspends, for example aft
 revoked. On `MollieNative`, set `CashierMollie:SubscriptionSync:Enabled` to compare every active
 subscription with Mollie once a day (one API call each). `canceled` and `completed` cancel it
 locally at the end of the paid cycle. `suspended` sets it to `paused` (no access) until Mollie
-reports it active again. A paused subscription can be cancelled. The library sets `paused` only
+reports it active again, or to `past_due` if a charge failed meanwhile. A paused subscription can be
+cancelled. The library sets `paused` only
 here, so do not set it yourself while the sync runs. Without the sync the local status stays as it
 is. A renewal that was still being collected when Mollie stopped the subscription does not extend
 the end date.
@@ -765,8 +766,8 @@ var fullRefund = await refundService.RefundCompletelyAsync(payment);
 
 **Refunds made elsewhere.** The payment webhook compares Mollie's refunded amount with
 `Payment.AmountRefunded` and dispatches `ExternalRefundReceived<TKey>` for the difference.
-`RefundAsync` therefore books the amount before it asks Mollie, and takes it back when Mollie refuses
-or shows no refund after a failed call. Limits: a refund that Mollie later reports as `failed` stays
+`RefundAsync` therefore books the amount before it asks Mollie, and takes it back when Mollie
+refuses, or when a failed call leaves no doubt that nothing was refunded. Limits: a refund that Mollie later reports as `failed` stays
 counted, and so does one whose booking could not be taken back (logged as an error). Such an amount
 blocks a new refund through the library and hides a later external one of the same size.
 

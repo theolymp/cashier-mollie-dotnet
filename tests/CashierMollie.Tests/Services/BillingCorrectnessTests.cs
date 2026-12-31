@@ -245,6 +245,163 @@ public sealed class BillingCorrectnessTests : IDisposable
         Assert.Equal(SubscriptionStatus.Active, subscription.Status);
     }
 
+    // ── Review of the above ──
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(14)]
+    public async Task PendingSubscription_CanBeCancelledThroughCashierService(int trialDays)
+    {
+        var (subscription, _) = await PendingSubscription(trialDays);
+        var owner = new TestBillable("u1", "cst_1");
+
+        await Service().CancelAsync(owner, subscription.Name);
+        Mollie("paid");
+        await _webhook.HandlePaymentAsync("tr_1");
+
+        await _events.Received(1).DispatchAsync(
+            Arg.Any<FirstPaymentPaidAfterCancellation<string>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ResumedByTheSync_WithAFailedPayment_IsPastDue()
+    {
+        var subscription = await RegisteredSubscription();
+        AtMollie("suspended");
+        await _sync.ProcessAsync();
+        _db.Payments.Add(new Payment<string>
+        {
+            OwnerId = "u1", MolliePaymentId = "tr_failed", Status = "failed", Amount = 11.89m, Currency = "EUR",
+            AmountNet = 9.99m, Subscription = subscription, FailedAt = DateTimeOffset.UtcNow,
+        });
+        await _db.SaveChangesAsync();
+
+        AtMollie("active");
+        await _sync.ProcessAsync();
+
+        Assert.Equal(SubscriptionStatus.PastDue, subscription.Status);
+        Assert.NotNull(subscription.PastDueSince);
+        await _events.Received(1).DispatchAsync(Arg.Any<SubscriptionPastDue<string>>(), Arg.Any<CancellationToken>());
+        await _events.DidNotReceive().DispatchAsync(Arg.Any<SubscriptionResumed<string>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task FailedRefund_IsKept_WhileAnotherRefundIsInFlight()
+    {
+        var payment = await PaidPayment();
+        Mollie("paid", refunded: 4m); // the second one reached Mollie, the first has not yet
+        int calls = 0;
+        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                if (++calls > 1)
+                    throw new HttpRequestException("connection lost");
+                await Assert.ThrowsAsync<HttpRequestException>(() => _refunds.RefundAsync(payment, 4m));
+                return Refund("re_1");
+            });
+
+        await _refunds.RefundAsync(payment, 4m);
+
+        Assert.Equal(8m, (await Stored(payment.Id)).AmountRefunded);
+    }
+
+    [Fact]
+    public async Task CancellationAfterMollieRefunded_StillRecordsTheRefund()
+    {
+        var payment = await PaidPayment();
+        using var cts = new CancellationTokenSource();
+        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                await cts.CancelAsync();
+                return Refund("re_1");
+            });
+
+        await _refunds.RefundAsync(payment, 4m, ct: cts.Token);
+
+        Assert.Equal(1, await _db.Refunds.CountAsync());
+        await _events.Received(1).DispatchAsync(Arg.Any<RefundInitiated<string>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task TakingARefundBack_IsRetriedOnAConflict()
+    {
+        var conflict = new ConflictOnce();
+        using var db = new CashierDbContext<string>(new DbContextOptionsBuilder<CashierDbContext<string>>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).AddInterceptors(conflict).Options);
+        var payment = new Payment<string>
+        {
+            OwnerId = "u1", MolliePaymentId = "tr_1", Status = "paid", Amount = 11.89m, Currency = "EUR",
+        };
+        db.Payments.Add(payment);
+        await db.SaveChangesAsync();
+        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns<Task<RefundResponse>>(_ =>
+            {
+                conflict.Armed = true;
+                throw new FakeMollieException("refused", 422);
+            });
+        var refunds = new RefundService<string>(db, _mollie, _events, Options.Create(_options),
+            NullLogger<RefundService<string>>.Instance);
+
+        await Assert.ThrowsAsync<FakeMollieException>(() => refunds.RefundAsync(payment, 4m));
+
+        Assert.Equal(0m, (await db.Payments.AsNoTracking().SingleAsync()).AmountRefunded);
+    }
+
+    [Fact]
+    public async Task CancelImmediately_SurvivesTheSyncSeeingTheCancellationFirst()
+    {
+        string name = Guid.NewGuid().ToString();
+        using var mine = TestDbContextFactory.Create(name);
+        using var other = TestDbContextFactory.Create(name);
+        var subscription = new Subscription<string>
+        {
+            OwnerId = "u1", Plan = "pro", MollieCustomerId = "cst_1", MollieSubscriptionId = "sub_1",
+            Status = SubscriptionStatus.Active, PriceNet = 9.99m, TaxRatePercent = 19m,
+            CycleStartedAt = DateTimeOffset.UtcNow.AddDays(-10),
+        };
+        mine.Subscriptions.Add(subscription);
+        await mine.SaveChangesAsync();
+        var options = Options.Create(_options);
+        var sync = new SubscriptionSyncService<string>(other, _mollie, _events, options,
+            NullLogger<SubscriptionSyncService<string>>.Instance);
+        var engine = new MollieBillingEngine<string>(mine, _mollie, _events, options,
+            new CouponService<string>(mine, Substitute.For<ICouponRepository>(), _events),
+            new FakePlanPriceResolver<string>().With("pro", 9.99m), _refunds,
+            NullLogger<MollieBillingEngine<string>>.Instance);
+        _mollie.CancelSubscriptionAsync("cst_1", "sub_1", Arg.Any<CancellationToken>()).Returns(async _ =>
+        {
+            AtMollie("canceled");
+            Assert.Equal(1, await sync.ProcessAsync());
+        });
+
+        await engine.CancelSubscriptionAsync(subscription, immediately: true);
+
+        var stored = await other.Subscriptions.AsNoTracking().SingleAsync();
+        Assert.True(stored.IsEnded());
+        Assert.Equal(SubscriptionStatus.Cancelled, stored.Status);
+    }
+
+    private sealed class ConflictOnce : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        public bool Armed { get; set; }
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Armed)
+                return base.SavingChangesAsync(eventData, result, cancellationToken);
+            Armed = false;
+            throw new DbUpdateConcurrencyException("changed meanwhile");
+        }
+    }
+
+    private CashierService<string> Service() =>
+        new(_db, _engine, _mollie, _events, Options.Create(_options), NullLogger<CashierService<string>>.Instance);
+
     // ── Setup ──
 
     private void Mollie(string status, decimal? refunded = null)
