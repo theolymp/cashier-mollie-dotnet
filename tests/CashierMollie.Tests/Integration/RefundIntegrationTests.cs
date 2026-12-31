@@ -57,11 +57,11 @@ public class RefundIntegrationTests : IDisposable
         // Mock Mollie refund API
         _mollieClient.CreateRefundAsync(
             "tr_refund_test", 10.00m, "EUR",
-            "Partial refund", Arg.Any<CancellationToken>())
+            "Partial refund", Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(CreateMockRefundResponse("re_partial", "pending"));
 
         // Execute: Refund 10 EUR
-        var refund = await _refundService.RefundAsync(payment, 10.00m, "Partial refund");
+        var refund = await _refundService.RefundAsync(payment, Guid.NewGuid().ToString(), 10.00m, "Partial refund");
 
         // Verify: Refund record created
         Assert.NotNull(refund);
@@ -105,11 +105,11 @@ public class RefundIntegrationTests : IDisposable
         // Mock Mollie: expect full amount refund
         _mollieClient.CreateRefundAsync(
             "tr_full_refund", 49.99m, "EUR",
-            Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(CreateMockRefundResponse("re_full", "pending"));
 
         // Execute: Full refund
-        var refund = await _refundService.RefundCompletelyAsync(payment);
+        var refund = await _refundService.RefundCompletelyAsync(payment, Guid.NewGuid().ToString());
 
         // Verify: Full amount refunded
         Assert.Equal(49.99m, refund.Amount);

@@ -58,7 +58,7 @@ public class MollieAmountWireFormatTests
             await sut.CreateRecurringPaymentAsync("cst_1", "mdt_1", value, currency, "Test", "https://webhook", null, default);
             await sut.CreateSubscriptionAsync("cst_1", value, currency, "1 month", "Test", "https://webhook", null, null, null, default);
             await sut.UpdateSubscriptionAsync("cst_1", "sub_1", value, currency, null, default);
-            await sut.CreateRefundAsync("tr_1", value, currency, null, default);
+            await sut.CreateRefundAsync("tr_1", value, currency, null, null, default);
         }
         finally
         {

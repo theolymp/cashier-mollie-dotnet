@@ -69,6 +69,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ICouponService<TKey>, CouponService<TKey>>();
         services.AddScoped<ICreditService<TKey>, CreditService<TKey>>();
         services.AddScoped<IRefundService<TKey>, RefundService<TKey>>();
+        services.AddHostedService<RefundRecoveryBackgroundService<TKey>>();
 
         // Replaceable defaults (NullCashierEventDispatcher is stateless — singleton is sufficient)
         services.TryAddSingleton<ICashierEventDispatcher, NullCashierEventDispatcher>();

@@ -87,8 +87,8 @@ CashierMollie provides a fluent, expressive API for managing [Mollie](https://ww
 - **Chargeback detection** -- automatic tracking and events for chargebacks
 - **Invoices** -- not built. Create them in your `OrderPaymentPaid<TKey>` handler.
 - **Webhook handling** -- opt-in middleware for automatic processing of Mollie payment notifications
-- **Event system** -- 28 domain events via pluggable `ICashierEventDispatcher`
-- **EF Core integration** -- 9 entities across 9 tables with a single `ModelBuilder` extension
+- **Event system** -- 30 domain events via pluggable `ICashierEventDispatcher`
+- **EF Core integration** -- 10 entities across 10 tables with a single `ModelBuilder` extension
 - **Generic owner key** -- supports `string`, `int`, `Guid`, or any `IEquatable<TKey>` type for your user model
 - **Dependency injection** -- first-class ASP.NET Core DI support with a single `AddCashierMollie<TKey>()` call
 
@@ -263,9 +263,10 @@ public class AppDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
-        // Adds all 9 CashierMollie tables: cashier_subscriptions, cashier_order_items,
+        // Adds all 10 CashierMollie tables: cashier_subscriptions, cashier_order_items,
         // cashier_payments, cashier_orders, cashier_credits, cashier_refunds,
-        // cashier_redeemed_coupons, cashier_charges, cashier_outbox_events
+        // cashier_redeemed_coupons, cashier_charges, cashier_outbox_events,
+        // cashier_refund_requests
         modelBuilder.ApplyCashierMollie<string>();
     }
 }
@@ -757,19 +758,47 @@ Issue partial or complete refunds for payments:
 ```csharp
 var refundService = serviceProvider.GetRequiredService<IRefundService<string>>();
 
-// Partial refund (pass the Payment<TKey> entity)
-var refund = await refundService.RefundAsync(payment, 10.00m, "Partial refund");
+// Partial refund (pass the Payment<TKey> entity). The key names this intended refund.
+var refund = await refundService.RefundAsync(payment, "order-1042-goodwill", 10.00m, "Partial refund");
 
 // Full refund
-var fullRefund = await refundService.RefundCompletelyAsync(payment);
+var fullRefund = await refundService.RefundCompletelyAsync(payment, "order-1042-full");
 ```
 
-**Refunds made elsewhere.** The payment webhook compares Mollie's refunded amount with
-`Payment.AmountRefunded` and dispatches `ExternalRefundReceived<TKey>` for the difference.
-`RefundAsync` therefore books the amount before it asks Mollie, and takes it back when Mollie
-refuses, or when a failed call leaves no doubt that nothing was refunded. Limits: a refund that Mollie later reports as `failed` stays
-counted, and so does one whose booking could not be taken back (logged as an error). Such an amount
-blocks a new refund through the library and hides a later external one of the same size.
+**The key.** Repeat a call with the same key to get the same refund, or to finish it after a crash.
+It never pays twice. A new refund needs a new key; the same key with another amount or description
+throws `RefundConflictException`. Keys are unique per payment and at most 255 characters; keys
+starting `cashier:` belong to the library.
+
+**Crash safety.** The request is stored in `cashier_refund_requests`, and the amount booked on the
+payment, in one save before Mollie is called. Mollie gets an `Idempotency-Key` and the refund
+metadata `cashier_refund`. Mollie keeps the key for one hour only, so a repeat first lists the
+payment's refunds and records the one carrying that metadata; only if there is none, and five
+minutes have passed, is it sent again. Do not call `RefundAsync` inside a database transaction
+(it throws).
+
+**Unclear outcome.** `RefundPendingException` means the refund is stored and booked, but not
+confirmed. Do not refund it by other means: repeat with the same key, or wait for the recovery job
+(`RefundRecovery`, on by default, every five minutes; every instance may run it). Only a refusal of
+the first attempt removes the request and the booking.
+
+`RefundUnresolved<TKey>` is raised once, and nothing is sent, when a resend could pay twice (the
+payment shows more refunded at Mollie than can be told apart) or the request is older than a day
+and Mollie lists no such refund. The amount stays booked. Check the Mollie dashboard; if the refund
+was not made, delete that row from `cashier_refund_requests` and subtract its amount from
+`Payment.AmountRefunded`. `RefundFailed<TKey>` reports a refund the recovery found `failed` or
+`canceled`; its booking is released.
+
+The refunds of `CancelImmediatelyWithRefundAsync` and of an upgrade are stored in the same save as
+the end of the old subscription. What is not confirmed yet is reported as `PendingGross`, not as
+`UnrefundedNet`.
+
+**Refunds made elsewhere.** The payment webhook compares Mollie's refunded amount, plus the open
+requests Mollie does not list, with `Payment.AmountRefunded` and dispatches
+`ExternalRefundReceived<TKey>` for the difference. A refund that Mollie reports as `failed` after it
+was recorded stays counted.
+
+Not measured against Mollie's test mode.
 
 ## Payment Method Update
 
@@ -977,6 +1006,8 @@ the webhook found no local row for it.
 | `CreditAdded<TKey>` | Credit was added to owner's balance |
 | `CreditApplied<TKey>` | Credit was consumed from owner's balance |
 | `RefundInitiated<TKey>` | A refund was initiated |
+| `RefundFailed<TKey>` | The recovery found a refund `failed` or `canceled` at Mollie; its booking is released |
+| `RefundUnresolved<TKey>` | A stored refund cannot be finished without risking a second payout; see [Refunds](#refunds) |
 | `ChargebackReceived<TKey>` | A chargeback was received |
 | `ExternalRefundReceived<TKey>` | A refund made outside `IRefundService`, for example in the Mollie dashboard; carries only the newly refunded amount. No subscription is changed |
 | `FirstPaymentPaidAfterCancellation<TKey>` | A first payment was paid although its subscription had been cancelled. Nothing starts and nothing is refunded: that is yours. `OrderPaymentPaid` fires too |
@@ -1112,7 +1143,14 @@ make a second subscription; the event is retried. With the outbox off the except
 
 ## Database Schema
 
-CashierMollie creates nine tables via the `ApplyCashierMollie<TKey>()` model builder extension:
+CashierMollie creates ten tables via the `ApplyCashierMollie<TKey>()` model builder extension:
+
+### Upgrading: crash-safe refunds need a new table (unreleased)
+
+Add a migration: it creates `cashier_refund_requests` and changes nothing else; existing rows stay
+valid. Refunds made before the upgrade have no request and are not resumed. In code, `RefundAsync`
+and `RefundCompletelyAsync` take an idempotency key as their second argument, and an own
+`IMollieClientService` needs `metadata` on `CreateRefundAsync` and `ListRefundsAsync`.
 
 ### Upgrading: `AmountRefunded` is a concurrency token (unreleased)
 
@@ -1301,6 +1339,27 @@ and will not tell you.
 | `Currency` | `varchar(3)` | ISO 4217 currency code |
 | `Status` | `varchar(50)` | Refund status |
 
+### `cashier_refund_requests`
+
+Unique on (`PaymentId`, `KeyHash`) and on `Reference`. Open while `MollieRefundId` is null.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `Id` | `bigint` PK | Auto-increment ID |
+| `OwnerId` | `TKey` | Foreign key to your user model |
+| `PaymentId` | `bigint` | The local payment |
+| `IdempotencyKey` | `varchar(255)` | The caller's key |
+| `KeyHash` | `varchar(64)` | SHA-256 of the key |
+| `Reference` | `varchar(32)` | Refund metadata at Mollie |
+| `Amount` | `decimal(18,4)` | Gross amount |
+| `Currency` | `varchar(3)` | ISO 4217 currency code |
+| `Description` | `varchar(500)` | Sent to Mollie |
+| `MollieRefundId` | `varchar(255)` | Mollie refund ID once known |
+| `SentAt` | `timestamp` | Last attempt to send |
+| `ReportedAt` | `timestamp` | When `RefundUnresolved` was raised |
+| `CreatedAt`, `UpdatedAt` | `timestamp` | Row times |
+| `RowVersion` | `int` | Concurrency token |
+
 ### `cashier_redeemed_coupons`
 
 | Column | Type | Description |
@@ -1448,6 +1507,8 @@ All settings are bound from the `CashierMollie` section in your configuration:
 | `Dunning:CheckInterval` | `TimeSpan` | `"01:00:00"` | How often the dunning job runs |
 | `SubscriptionSync:Enabled` | `bool` | `false` | Asks Mollie for the status of every active subscription (`MollieNative` only). See [Subscriptions Mollie stops by itself](#subscriptions-mollie-stops-by-itself) |
 | `SubscriptionSync:CheckInterval` | `TimeSpan` | `"1.00:00:00"` | How often that job runs |
+| `RefundRecovery:Enabled` | `bool` | `true` | Finishes refunds left open by a crash or a lost answer. See [Refunds](#refunds) |
+| `RefundRecovery:CheckInterval` | `TimeSpan` | `"00:05:00"` | How often that job runs |
 | `PaymentMethodUpdateRedirectUrl` | `string` | `"/billing/payment-method-updated"` | Redirect URL after payment method update |
 
 The dunning clock is the registered `TimeProvider` (default `TimeProvider.System`). Register a

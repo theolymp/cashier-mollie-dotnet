@@ -249,3 +249,30 @@ public record FirstPaymentPaidAfterCancellation<TKey>(Payment<TKey> Payment, Sub
 /// <param name="OwnerId">The billable owner.</param>
 public record SubscriptionStoppedAtMollie<TKey>(Subscription<TKey> Subscription, string MollieStatus, TKey OwnerId)
     where TKey : IEquatable<TKey>;
+
+/// <summary>
+/// Mollie reports a refund the recovery found as <c>failed</c> or <c>canceled</c>: no money moved
+/// and the booking is taken back. If it is still owed, refund it again with a new key.
+/// </summary>
+/// <param name="Payment">The payment.</param>
+/// <param name="IdempotencyKey">The key of the failed refund.</param>
+/// <param name="Amount">Its gross amount.</param>
+/// <param name="Currency">Its currency.</param>
+/// <param name="Status">Mollie's refund status.</param>
+/// <param name="OwnerId">The billable owner.</param>
+public record RefundFailed<TKey>(Payment<TKey> Payment, string IdempotencyKey, decimal Amount, string Currency,
+    string Status, TKey OwnerId) where TKey : IEquatable<TKey>;
+
+/// <summary>
+/// A refund cannot be finished without risking a second payout. Check the payment in the Mollie
+/// dashboard, searching for the reference in the refund metadata. Raised once per request.
+/// </summary>
+/// <param name="PaymentId">The local payment.</param>
+/// <param name="IdempotencyKey">The refund's key.</param>
+/// <param name="Reference">Its <c>cashier_refund</c> metadata at Mollie.</param>
+/// <param name="Amount">Its gross amount.</param>
+/// <param name="Currency">Its currency.</param>
+/// <param name="Reason">Why it was not sent.</param>
+/// <param name="OwnerId">The billable owner.</param>
+public record RefundUnresolved<TKey>(long PaymentId, string IdempotencyKey, string Reference, decimal Amount,
+    string Currency, string Reason, TKey OwnerId) where TKey : IEquatable<TKey>;

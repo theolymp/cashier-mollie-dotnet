@@ -53,4 +53,9 @@ public record UpgradeResult<TKey>(
     decimal ChargedGross,
     Payment<TKey>? Payment,
     decimal UnrefundedNet,
-    IReadOnlyList<string> Incomplete) where TKey : IEquatable<TKey>;
+    IReadOnlyList<string> Incomplete) where TKey : IEquatable<TKey>
+{
+    /// <summary>Gross amount of refunds that are stored but not yet confirmed by Mollie. The recovery
+    /// job finishes them; do not pay them by other means.</summary>
+    public decimal PendingGross { get; init; }
+}

@@ -155,4 +155,11 @@ public class PostgresTranslationTests
         b.Plan = "enterprise";
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => second.SaveChangesAsync());
     }
+
+    [RequiresPostgresFact]
+    public async Task Refund_WithALostAnswer_IsRecordedOnce()
+    {
+        await using var db = await PostgresTestServer.CreateAsync<string>();
+        await RefundRecoveryProviderCheck.LostAnswer_IsRecordedOnce(db.NewContext);
+    }
 }

@@ -36,6 +36,7 @@ public sealed class FakeMollieClient : IMollieClientService
     private readonly Dictionary<string, PaymentResponse> _idempotentPayments = [];
     private readonly Dictionary<string, SubscriptionResponse> _subscriptions = [];
     private readonly List<RefundResponse> _refunds = [];
+    private readonly Dictionary<string, RefundResponse> _idempotentRefunds = new(StringComparer.Ordinal);
     private int _sequence;
 
     /// <summary>Base of the checkout links handed out for first payments.</summary>
@@ -279,7 +280,10 @@ public sealed class FakeMollieClient : IMollieClientService
     public void ForgetIdempotencyKeys()
     {
         lock (_gate)
+        {
             _idempotentPayments.Clear();
+            _idempotentRefunds.Clear();
+        }
     }
 
     /// <inheritdoc />
@@ -396,10 +400,14 @@ public sealed class FakeMollieClient : IMollieClientService
 
     /// <inheritdoc />
     public Task<RefundResponse> CreateRefundAsync(string paymentId, decimal amount, string currency, string? description = null,
-        CancellationToken ct = default)
+        IReadOnlyDictionary<string, string>? metadata = null, CancellationToken ct = default)
     {
+        string? key = Services.MollieIdempotency.Current;
         lock (_gate)
         {
+            if (key != null && _idempotentRefunds.TryGetValue(key, out var repeated))
+                return Task.FromResult(repeated);
+
             var payment = RequirePayment(paymentId);
             if (payment.Status != "paid")
                 throw Refused($"Payment {paymentId} is {payment.Status}; only a paid payment can be refunded.");
@@ -416,9 +424,22 @@ public sealed class FakeMollieClient : IMollieClientService
             {
                 Resource = "refund", Id = NextId("re"), Mode = Mode.Test, Amount = ToMollie(currency, amount), Status = "pending",
                 CreatedAt = Now().UtcDateTime, Description = description ?? "", PaymentId = paymentId, Links = null!,
+                Metadata = Services.MetadataJson.Serialise(metadata),
             };
             _refunds.Add(refund);
+            if (key != null)
+                _idempotentRefunds[key] = refund;
             return Task.FromResult(refund);
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<List<RefundResponse>> ListRefundsAsync(string paymentId, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            RequirePayment(paymentId);
+            return Task.FromResult(_refunds.Where(r => r.PaymentId == paymentId).ToList());
         }
     }
 

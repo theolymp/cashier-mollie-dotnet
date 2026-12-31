@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CashierMollie.Data;
 using CashierMollie.Events;
 using CashierMollie.Exceptions;
@@ -89,14 +90,19 @@ public sealed class BillingCorrectnessTests : IDisposable
     {
         var payment = await PaidPayment();
         Mollie("paid", refunded: 4m);
-        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<CancellationToken>())
-            .Returns(async _ =>
+        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
             {
+                // Mollie lists the refund it counts in the total, with the metadata it was sent.
+                var made = Refund("re_1");
+                made.Metadata = JsonSerializer.Serialize(call.ArgAt<IReadOnlyDictionary<string, string>>(4));
+                _mollie.ListRefundsAsync("tr_1", Arg.Any<CancellationToken>())
+                    .Returns(new List<RefundResponse> { made });
                 await _webhook.HandlePaymentAsync("tr_1");
-                return Refund("re_1");
+                return made;
             });
 
-        await _refunds.RefundAsync(payment, 4m);
+        await _refunds.RefundAsync(payment, Guid.NewGuid().ToString(), 4m);
         await _webhook.HandlePaymentAsync("tr_1");
 
         Assert.Empty(ExternalRefunds());
@@ -107,25 +113,25 @@ public sealed class BillingCorrectnessTests : IDisposable
     public async Task RefusedRefund_LeavesNothingBooked()
     {
         var payment = await PaidPayment();
-        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new FakeMollieException("refused", 422));
 
-        await Assert.ThrowsAsync<FakeMollieException>(() => _refunds.RefundAsync(payment, 4m));
+        await Assert.ThrowsAsync<FakeMollieException>(() => _refunds.RefundAsync(payment, Guid.NewGuid().ToString(), 4m));
 
         Assert.Equal(0m, (await Stored(payment.Id)).AmountRefunded);
     }
 
     [Theory]
-    [InlineData(0, 0)] // Mollie shows no refund: it did not happen
+    [InlineData(0, 4)] // Mollie shows no refund yet: it may still be under way
     [InlineData(4, 4)] // Mollie shows it: it stays booked
     public async Task RefundWithUnknownOutcome_IsSettledByWhatMollieShows(int atMollie, int booked)
     {
         var payment = await PaidPayment();
         Mollie("paid", refunded: atMollie);
-        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new HttpRequestException("connection lost"));
 
-        await Assert.ThrowsAsync<HttpRequestException>(() => _refunds.RefundAsync(payment, 4m));
+        await Assert.ThrowsAsync<RefundPendingException>(() => _refunds.RefundAsync(payment, Guid.NewGuid().ToString(), 4m));
 
         Assert.Equal(booked, (await Stored(payment.Id)).AmountRefunded);
     }
@@ -293,16 +299,16 @@ public sealed class BillingCorrectnessTests : IDisposable
         var payment = await PaidPayment();
         Mollie("paid", refunded: 4m); // the second one reached Mollie, the first has not yet
         int calls = 0;
-        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(async _ =>
             {
                 if (++calls > 1)
                     throw new HttpRequestException("connection lost");
-                await Assert.ThrowsAsync<HttpRequestException>(() => _refunds.RefundAsync(payment, 4m));
+                await Assert.ThrowsAsync<RefundPendingException>(() => _refunds.RefundAsync(payment, Guid.NewGuid().ToString(), 4m));
                 return Refund("re_1");
             });
 
-        await _refunds.RefundAsync(payment, 4m);
+        await _refunds.RefundAsync(payment, Guid.NewGuid().ToString(), 4m);
 
         Assert.Equal(8m, (await Stored(payment.Id)).AmountRefunded);
     }
@@ -312,14 +318,14 @@ public sealed class BillingCorrectnessTests : IDisposable
     {
         var payment = await PaidPayment();
         using var cts = new CancellationTokenSource();
-        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(async _ =>
             {
                 await cts.CancelAsync();
                 return Refund("re_1");
             });
 
-        await _refunds.RefundAsync(payment, 4m, ct: cts.Token);
+        await _refunds.RefundAsync(payment, Guid.NewGuid().ToString(), 4m, ct: cts.Token);
 
         Assert.Equal(1, await _db.Refunds.CountAsync());
         await _events.Received(1).DispatchAsync(Arg.Any<RefundInitiated<string>>(), Arg.Any<CancellationToken>());
@@ -337,7 +343,7 @@ public sealed class BillingCorrectnessTests : IDisposable
         };
         db.Payments.Add(payment);
         await db.SaveChangesAsync();
-        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        _mollie.CreateRefundAsync("tr_1", 4m, "EUR", Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns<Task<RefundResponse>>(_ =>
             {
                 conflict.Armed = true;
@@ -346,7 +352,7 @@ public sealed class BillingCorrectnessTests : IDisposable
         var refunds = new RefundService<string>(db, _mollie, _events, Options.Create(_options),
             NullLogger<RefundService<string>>.Instance);
 
-        await Assert.ThrowsAsync<FakeMollieException>(() => refunds.RefundAsync(payment, 4m));
+        await Assert.ThrowsAsync<FakeMollieException>(() => refunds.RefundAsync(payment, Guid.NewGuid().ToString(), 4m));
 
         Assert.Equal(0m, (await db.Payments.AsNoTracking().SingleAsync()).AmountRefunded);
     }
@@ -517,7 +523,7 @@ public sealed class BillingCorrectnessTests : IDisposable
     {
         int n = 0;
         _mollie.CreateRefundAsync(Arg.Any<string>(), Arg.Any<decimal>(), Arg.Any<string>(), Arg.Any<string?>(),
-                Arg.Any<CancellationToken>())
+                Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult(Refund($"re_{++n}")));
     }
 
@@ -619,7 +625,7 @@ public sealed class BillingCorrectnessTests : IDisposable
     {
         var subscription = await PaidCycle(_db, 5.95m, 5.95m);
         _mollie.CreateRefundAsync(Arg.Any<string>(), Arg.Any<decimal>(), Arg.Any<string>(), Arg.Any<string?>(),
-                Arg.Any<CancellationToken>())
+                Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult(Refund("re_1")),
                 _ => Task.FromException<RefundResponse>(new FakeMollieException("refused", 422)));
 

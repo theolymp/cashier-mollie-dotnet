@@ -347,11 +347,11 @@ public class EndToEndTests : IDisposable
         mockRefundResponse.Status = "pending";
 
         _mollieClient.CreateRefundAsync(
-            "tr_charge_e2e_1", 25.00m, "EUR", Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            "tr_charge_e2e_1", 25.00m, "EUR", Arg.Any<string?>(), Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(mockRefundResponse);
 
         var refundService = new RefundService<string>(_db, _mollieClient, _eventDispatcher, _options, NullLogger<RefundService<string>>.Instance);
-        var refund = await refundService.RefundAsync(payment, 25.00m, "Customer requested refund");
+        var refund = await refundService.RefundAsync(payment, Guid.NewGuid().ToString(), 25.00m, "Customer requested refund");
 
         // Verify: Refund record created
         Assert.NotNull(refund);

@@ -42,6 +42,8 @@ public sealed class NativeBillingTests : IDisposable
 
     public NativeBillingTests()
     {
+        _refunds.RefundAsync(default!, default!, default, default, default)
+            .ReturnsForAnyArgs(_ => Task.FromResult(new Refund<string> { Status = "pending" }));
         var options = Options.Create(_options);
         _engine = new MollieBillingEngine<string>(_db, _mollie, _events, options,
             new CouponService<string>(_db, Substitute.For<ICouponRepository>(), _events),
@@ -295,7 +297,7 @@ public sealed class NativeBillingTests : IDisposable
             Arg.Any<CancellationToken>());
         Assert.Equal("team", sub.Plan);
         Assert.Equal("pro", sub.NextPlan);
-        await _refunds.DidNotReceiveWithAnyArgs().RefundAsync(default!, default, default, default);
+        await _refunds.DidNotReceiveWithAnyArgs().RefundAsync(default!, default!, default, default, default);
 
         _mollie.GetPaymentAsync("tr_cycle", Arg.Any<CancellationToken>())
             .Returns(MolliePayment("tr_cycle", "paid", "mdt_1", "sub_reg", 11.89m));
@@ -357,7 +359,7 @@ public sealed class NativeBillingTests : IDisposable
         Assert.Equal("team", sub.Plan);
         Assert.Null(sub.NextPlan);
         Assert.Equal(24.99m, sub.CycleValueNet);
-        await _refunds.DidNotReceiveWithAnyArgs().RefundAsync(default!, default, default, default);
+        await _refunds.DidNotReceiveWithAnyArgs().RefundAsync(default!, default!, default, default, default);
     }
 
     [Fact]
@@ -632,7 +634,7 @@ public sealed class NativeBillingTests : IDisposable
         Assert.Equal(24.99m, result.Subscription.CycleValueNet);
         await CreateSubscriptionCalled(29.74m, "Plan team", DateTimeOffset.UtcNow.AddDays(30));
 
-        await _refunds.DidNotReceiveWithAnyArgs().RefundAsync(default!, default, default, default);
+        await _refunds.DidNotReceiveWithAnyArgs().RefundAsync(default!, default!, default, default, default);
         await _events.Received(1).DispatchAsync(
             Arg.Is<SubscriptionUpgraded<string>>(e => e.Result == result), Arg.Any<CancellationToken>());
     }
@@ -658,11 +660,11 @@ public sealed class NativeBillingTests : IDisposable
         await _mollie.DidNotReceiveWithAnyArgs().CreateRecurringPaymentAsync(
             default!, default!, default, default!, default!, default!, default, default);
 
-        await _refunds.Received(1).RefundAsync(Arg.Is<Payment<string>>(p => p.SubscriptionId == modules[0].Id),
+        await _refunds.Received(1).RefundAsync(Arg.Is<Payment<string>>(p => p.SubscriptionId == modules[0].Id), Arg.Any<string>(),
             4.43m, Arg.Any<string?>(), Arg.Any<CancellationToken>());
-        await _refunds.Received(1).RefundAsync(Arg.Is<Payment<string>>(p => p.SubscriptionId == modules[1].Id),
+        await _refunds.Received(1).RefundAsync(Arg.Is<Payment<string>>(p => p.SubscriptionId == modules[1].Id), Arg.Any<string>(),
             4.43m, Arg.Any<string?>(), Arg.Any<CancellationToken>());
-        await _refunds.Received(1).RefundAsync(Arg.Is<Payment<string>>(p => p.SubscriptionId == modules[2].Id),
+        await _refunds.Received(1).RefundAsync(Arg.Is<Payment<string>>(p => p.SubscriptionId == modules[2].Id), Arg.Any<string>(),
             1.39m, Arg.Any<string?>(), Arg.Any<CancellationToken>());
         Assert.Equal(3, _refunds.ReceivedCalls().Count());
         Assert.Equal(0m, result.UnrefundedNet);
@@ -686,7 +688,7 @@ public sealed class NativeBillingTests : IDisposable
 
         Assert.Equal(0m, result.CreditAppliedNet);
         Assert.Equal(24.99m, result.ChargedGross);
-        await _refunds.Received(1).RefundAsync(Arg.Any<Payment<string>>(), 7.53m,
+        await _refunds.Received(1).RefundAsync(Arg.Any<Payment<string>>(), Arg.Any<string>(), 7.53m,
             Arg.Any<string?>(), Arg.Any<CancellationToken>());
     }
 
@@ -709,7 +711,7 @@ public sealed class NativeBillingTests : IDisposable
         // 3.00 x 29 / 30 = 2.90 net, x 1.19 = 3.451 -> 3.45, refunded onto the module's payment,
         // the only money behind it.
         Assert.Equal(2.90m, second.Replaced.Single().ValueNet);
-        await _refunds.Received(1).RefundAsync(Arg.Is<Payment<string>>(p => p.SubscriptionId == module.Id),
+        await _refunds.Received(1).RefundAsync(Arg.Is<Payment<string>>(p => p.SubscriptionId == module.Id), Arg.Any<string>(),
             3.45m, Arg.Any<string?>(), Arg.Any<CancellationToken>());
         Assert.Equal(0m, second.UnrefundedNet);
     }
@@ -799,8 +801,8 @@ public sealed class NativeBillingTests : IDisposable
         var pro = await SeedRegistered("pro", 9.99m, startedDaysAgo: 10.4);
         _mollie.CancelSubscriptionAsync(default!, default!, default)
             .ReturnsForAnyArgs(Task.FromException(new HttpRequestException("Mollie down")));
-        _refunds.RefundAsync(default!, default, default, default)
-            .ReturnsForAnyArgs(Task.FromException<Refund<string>>(new HttpRequestException("refund refused")));
+        _refunds.RefundAsync(default!, default!, default, default, default)
+            .ReturnsForAnyArgs(Task.FromException<Refund<string>>(new CashierMollie.Testing.FakeMollieException("refund refused", 422)));
 
         var result = await _engine.UpgradeAsync(new TestBillable("u1", "cst_1", "mdt_1"), "team", "team", [pro],
             new UpgradeOptions { OffsetCredit = false });
@@ -1171,8 +1173,8 @@ public sealed class NativeBillingTests : IDisposable
     public async Task CancelImmediatelyWithRefund_AFailedRefund_IsReportedAsOwed()
     {
         var sub = await SeedRegistered("pro", 9.99m, startedDaysAgo: 10.4);
-        _refunds.RefundAsync(default!, default, default, default)
-            .ReturnsForAnyArgs(Task.FromException<Refund<string>>(new HttpRequestException("refused")));
+        _refunds.RefundAsync(default!, default!, default, default, default)
+            .ReturnsForAnyArgs(Task.FromException<Refund<string>>(new CashierMollie.Testing.FakeMollieException("refused", 422)));
 
         var result = await _engine.CancelImmediatelyWithRefundAsync(sub);
 
@@ -1228,7 +1230,7 @@ public sealed class NativeBillingTests : IDisposable
         Assert.Equal(6.33m, result.ValueNet);
         Assert.Equal(7.53m, result.RefundedGross);
         await _mollie.Received(1).CancelSubscriptionAsync("cst_1", "sub_reg", Arg.Any<CancellationToken>());
-        await _refunds.Received(1).RefundAsync(Arg.Is<Payment<string>>(p => p.SubscriptionId == sub.Id), 7.53m,
+        await _refunds.Received(1).RefundAsync(Arg.Is<Payment<string>>(p => p.SubscriptionId == sub.Id), Arg.Any<string>(), 7.53m,
             Arg.Any<string?>(), Arg.Any<CancellationToken>());
         Assert.Equal(SubscriptionStatus.Cancelled, sub.Status);
     }
@@ -1239,7 +1241,7 @@ public sealed class NativeBillingTests : IDisposable
     {
         var sub = await SeedRegistered("pro", 9.99m, startedDaysAgo: 10.4);
         await _engine.CancelSubscriptionAsync(sub, immediately: false);
-        await _refunds.DidNotReceiveWithAnyArgs().RefundAsync(default!, default, default, default);
+        await _refunds.DidNotReceiveWithAnyArgs().RefundAsync(default!, default!, default, default, default);
     }
 
     [Fact]

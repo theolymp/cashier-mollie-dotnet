@@ -163,7 +163,9 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         bool statusChanged = localPayment.Status != molliePayment.Status;
         bool hasNewChargeback = mollieChargebackAmount > localPayment.AmountChargedBack;
 
-        bool hasNewRefund = mollieRefundedAmount > localPayment.AmountRefunded;
+        // With a refund request of ours open, a smaller total can still hold a refund made elsewhere.
+        bool hasNewRefund = mollieRefundedAmount > localPayment.AmountRefunded
+            || (mollieRefundedAmount > 0m && await HasOpenRefundAsync(localPayment.Id, ct));
 
         if (!statusChanged && !hasNewChargeback && !hasNewRefund)
         {
@@ -351,19 +353,34 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             await _db.SaveChangesAsync(ct);
         }
 
-        if (mollieRefundedAmount != null && mollieRefundedAmount > localPayment.AmountRefunded)
+        if (mollieRefundedAmount is not > 0m)
+            return;
+
+        // Open refund requests are booked already and may not be in Mollie's total: without adding
+        // them, a refund made elsewhere would hide behind them, or take the place of their booking.
+        decimal total = mollieRefundedAmount.Value;
+        if (await HasOpenRefundAsync(localPayment.Id, ct))
         {
-            decimal newRefund = mollieRefundedAmount.Value - localPayment.AmountRefunded;
-            localPayment.AmountRefunded = mollieRefundedAmount.Value;
+            var listed = await _mollieClient.ListRefundsAsync(localPayment.MolliePaymentId, ct);
+            total += await RefundRequests.UnlistedAsync(_db, localPayment.Id, listed, ct);
+        }
+
+        if (total > localPayment.AmountRefunded)
+        {
+            decimal newRefund = total - localPayment.AmountRefunded;
+            localPayment.AmountRefunded = total;
             await Outbox.RecordAsync(new ExternalRefundReceived<TKey>(localPayment, newRefund,
                     localPayment.Currency, localPayment.OwnerId),
-                FormattableString.Invariant($"ExternalRefundReceived:{localPayment.Id}:{mollieRefundedAmount.Value}"), ct,
+                FormattableString.Invariant($"ExternalRefundReceived:{localPayment.Id}:{total}"), ct,
                 withStateSave: true);
             // AmountRefunded is a concurrency token: a refund booked meanwhile fails this save,
             // and Mollie repeats the webhook.
             await _db.SaveChangesAsync(ct);
         }
     }
+
+    private Task<bool> HasOpenRefundAsync(long paymentId, CancellationToken ct) =>
+        _db.RefundRequests.AnyAsync(r => r.PaymentId == paymentId && r.MollieRefundId == null, ct);
 
     /// <summary>
     /// Locks or unlocks a priced subscription from its stored payments, never from the status

@@ -194,14 +194,43 @@ public class MollieClientService : IMollieClientService
 
     /// <inheritdoc />
     public async Task<RefundResponse> CreateRefundAsync(string paymentId, decimal amount,
-        string currency, string? description, CancellationToken ct)
+        string currency, string? description, IReadOnlyDictionary<string, string>? metadata, CancellationToken ct)
     {
         var request = new RefundRequest
         {
             Amount = ToMollie(currency, amount),
             Description = description,
+            Metadata = MetadataJson.Serialise(metadata),
         };
-        return (await _refundClient.CreatePaymentRefundAsync(paymentId, request, cancellationToken: ct)).EnsureSuccess();
+        if (MollieIdempotency.Current is not { } key)
+            return (await _refundClient.CreatePaymentRefundAsync(paymentId, request, cancellationToken: ct)).EnsureSuccess();
+
+        using (_refundClient.WithIdempotencyKey(key))
+            return (await _refundClient.CreatePaymentRefundAsync(paymentId, request, cancellationToken: ct)).EnsureSuccess();
+    }
+
+    /// <inheritdoc />
+    public async Task<List<RefundResponse>> ListRefundsAsync(string paymentId, CancellationToken ct)
+    {
+        var refunds = new List<RefundResponse>();
+        string? from = null;
+        for (var pageNumber = 0; pageNumber < MaxLookupPages; pageNumber++)
+        {
+            var page = (await _refundClient.GetPaymentRefundListAsync(paymentId, from, 250, cancellationToken: ct))
+                .EnsureSuccess();
+            var items = page.Items ?? [];
+            refunds.AddRange(items);
+            if (items.Count == 0 || page.Links?.Next is null)
+                return refunds;
+            var next = new Uri(page.Links.Next.Href);
+            var nextFrom = System.Web.HttpUtility.ParseQueryString(next.Query)["from"];
+            if (string.IsNullOrEmpty(nextFrom) || nextFrom == from)
+                break;
+            from = nextFrom;
+        }
+
+        // A partial list would read as "not refunded" and pay again.
+        throw new InvalidOperationException($"The refunds of payment {paymentId} could not be listed completely.");
     }
 
     /// <inheritdoc />

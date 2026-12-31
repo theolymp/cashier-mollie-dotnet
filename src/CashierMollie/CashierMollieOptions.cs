@@ -101,6 +101,9 @@ public class CashierMollieOptions
     /// dispatched again later. Needs that table; see <see cref="OutboxOptions.Enabled"/>.
     /// </summary>
     public OutboxOptions Outbox { get; set; } = new();
+
+    /// <summary>The job that finishes refunds left open by a crash or a lost answer.</summary>
+    public RefundRecoveryOptions RefundRecovery { get; set; } = new();
 }
 
 /// <summary>
@@ -206,4 +209,14 @@ public class SubscriptionSyncOptions
 
     /// <summary>Time between two passes. Default: one day.</summary>
     public TimeSpan CheckInterval { get; set; } = TimeSpan.FromDays(1);
+}
+
+/// <summary>Settings of <see cref="Services.RefundRecoveryBackgroundService{TKey}"/>.</summary>
+public class RefundRecoveryOptions
+{
+    /// <summary>On by default: nobody else repeats the refunds of an early end or an upgrade.</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Time between two passes.</summary>
+    public TimeSpan CheckInterval { get; set; } = TimeSpan.FromMinutes(5);
 }
