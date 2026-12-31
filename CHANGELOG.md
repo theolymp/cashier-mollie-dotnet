@@ -6,20 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
-Not yet run against Mollie's test mode with this Mollie.Api version.
-
-### Changed (Mollie.Api 5)
-- **Breaking:** requires `Mollie.Api` 5.1.1 (was 4.20). `IMollieClientService` keeps its signatures and
-  still throws `MollieApiException` when Mollie refuses a call, but the Mollie.Api types it returns
-  changed. See "Upgrading to Mollie.Api 5" in the README.
-- The requests sent to Mollie (URL, fields, amounts, metadata, webhook URL, idempotency key) are
-  unchanged. Amounts are now rounded by this library, with the same rule as before: half away from
-  zero, to two places, none for JPY and ISK.
-
-### Fixed
-- A payment created after a subscription ended is recognised by comparing instants. Before, the
-  comparison was off by the host's UTC offset on a host that does not run on UTC.
-
 ## [0.6.0-beta.12] - 2026-12-30
 
 ### Fixed

@@ -1,5 +1,10 @@
 using System.Globalization;
-using CashierMollie.Tests.TestHelpers;
+using CashierMollie.Interfaces;
+using CashierMollie.Services;
+using Mollie.Api.Client.Abstract;
+using Mollie.Api.Models.Payment.Request;
+using Mollie.Api.Models.Payment.Response;
+using NSubstitute;
 
 namespace CashierMollie.Tests.Services;
 
@@ -9,10 +14,12 @@ namespace CashierMollie.Tests.Services;
 /// </summary>
 /// <remarks>
 /// Every money column holds four places (<c>decimal(18,4)</c>), so a discounted price such as
-/// <c>8.4915</c> is an ordinary value. A dependency update or a framework change could move a charge
-/// by a cent without a test going red. The expected strings were measured on Mollie.Api 4.x, where
-/// the client rounded; since 5.x the library rounds and they hold unchanged. They are read from the
-/// HTTP body, on every target framework the test project builds for.
+/// <c>8.4915</c> is an ordinary value, and the rounding to the wire happens inside Mollie.Api's
+/// <c>Amount</c>, not in this library. Nothing pinned it: a dependency update or a framework change
+/// could move a charge by a cent without a test going red. Measured 2026-11-12 with a probe over
+/// Mollie.Api 4.18.0 and 4.20.0 on net10.0 and net11.0: identical in all four cells -- half away
+/// from zero, invariant culture, the currency's own number of places. These cases are that
+/// measurement, and they run on every target framework the test project builds for.
 /// <para>
 /// The midpoints are the cases that tell rounding modes apart: banker's rounding would give
 /// <c>10.00</c> for <c>10.005</c> and <c>0.12</c> for <c>0.125</c>. The current culture is set to
@@ -43,30 +50,27 @@ public class MollieAmountWireFormatTests
         // conversion net11 changed; the string is parsed invariantly instead.
         decimal value = decimal.Parse(amount, CultureInfo.InvariantCulture);
 
-        // Every call that sends an amount rounds for itself, so every one is measured.
-        var mollie = new RecordingMollie()
-            .Answer(RecordingMollie.Payment()).Answer(RecordingMollie.Payment())
-            .Answer(RecordingMollie.Subscription).Answer(RecordingMollie.Subscription)
-            .Answer(RecordingMollie.Refund);
-        var sut = mollie.Service;
+        IPaymentClient paymentClient = Substitute.For<IPaymentClient>();
+        paymentClient.CreatePaymentAsync(Arg.Any<PaymentRequest>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(Substitute.For<PaymentResponse>());
+        IMollieClientService sut = new MollieClientService(
+            Substitute.For<ICustomerClient>(), paymentClient, Substitute.For<ISubscriptionClient>(),
+            Substitute.For<IMandateClient>(), Substitute.For<IRefundClient>());
 
         CultureInfo previous = CultureInfo.CurrentCulture;
         CultureInfo.CurrentCulture = new CultureInfo("de-DE");
         try
         {
-            await sut.CreateFirstPaymentAsync("cst_1", value, currency, "Test", "https://redirect", "https://webhook", null, default);
-            await sut.CreateRecurringPaymentAsync("cst_1", "mdt_1", value, currency, "Test", "https://webhook", null, default);
-            await sut.CreateSubscriptionAsync("cst_1", value, currency, "1 month", "Test", "https://webhook", null, null, null, default);
-            await sut.UpdateSubscriptionAsync("cst_1", "sub_1", value, currency, null, default);
-            await sut.CreateRefundAsync("tr_1", value, currency, null, default);
+            await sut.CreateFirstPaymentAsync(
+                "cst_test", value, currency, "Test", "https://redirect", "https://webhook");
         }
         finally
         {
             CultureInfo.CurrentCulture = previous;
         }
 
-        Assert.Equal(5, mollie.Sent.Count);
-        string expected = "\"amount\":{\"currency\":\"" + currency + "\",\"value\":\"" + wire + "\"}";
-        Assert.All(mollie.Sent, sent => Assert.Contains(expected, sent.Body, StringComparison.Ordinal));
+        await paymentClient.Received(1).CreatePaymentAsync(
+            Arg.Is<PaymentRequest>(r => r.Amount.Currency == currency && r.Amount.Value == wire),
+            Arg.Any<bool>(), Arg.Any<CancellationToken>());
     }
 }

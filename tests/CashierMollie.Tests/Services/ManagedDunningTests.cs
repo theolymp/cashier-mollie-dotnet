@@ -171,8 +171,7 @@ public sealed class ManagedDunningTests : IDisposable
         var sub = await SeedDueAsync();
         _mollie.CreateRecurringPaymentAsync(default!, default!, default, default!, default!, default!, default, default)
             .ThrowsAsyncForAnyArgs(new Mollie.Api.Client.MollieApiException(
-                new Mollie.Api.Models.Error.MollieErrorMessage { Status = status, Title = "t", Detail = "d" },
-                new Mollie.Api.Models.MollieResult()));
+                new Mollie.Api.Models.Error.MollieErrorMessage { Status = status, Title = "t", Detail = "d" }));
 
         await Engine().ProcessDueItemsAsync();
 
