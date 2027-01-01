@@ -98,7 +98,7 @@ public class CouponAppliedToChargeTests : IDisposable
             "cst_test", "mdt_test", expected, "EUR", Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>());
 
-    // --- the pair Robin asked for: one lowers, one does not -----------------
+    // --- the pair the maintainer asked for: one lowers, one does not -----------------
 
     [Fact]
     public async Task KnownPositive_ACouponLowersTheRecurringCharge()
