@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.6.0-beta.13] - 2027-01-01
+
+### Breaking changes since 0.6.0-beta.12
+- `IRefundService.RefundAsync` and `RefundCompletelyAsync` require an `idempotencyKey` as their
+  second argument.
+- **Migration required:** new table `cashier_refund_requests`.
+- `Mollie.Api` 5.1.1 is required.
+
+New and optional: `IDunningHold<TKey>` holds back the cancellation for non-payment. Without a
+registration nothing changes. Details of all of the above follow.
+
 Not yet run against Mollie's test mode with this Mollie.Api version.
 
 ### Added (hold on the cancellation for non-payment)
