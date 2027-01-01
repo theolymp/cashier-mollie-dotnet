@@ -20,17 +20,17 @@ public class ConfigPlanPriceResolverTests
     {
         var sut = Resolver(new()
         {
-            ["CashierMollie:Plans:encore:Amount"] = "9.99",
-            ["CashierMollie:Plans:encore:Description"] = "Encore Suite, monthly",
+            ["CashierMollie:Plans:plus:Amount"] = "12.00",
+            ["CashierMollie:Plans:plus:Description"] = "Plus plan, monthly",
         }, new CashierMollieOptions { DefaultTaxRatePercent = 19m });
 
-        var price = await sut.ResolveAsync("u1", "encore");
+        var price = await sut.ResolveAsync("u1", "plus");
 
-        Assert.Equal(9.99m, price.Net);
+        Assert.Equal(12m, price.Net);
         Assert.Equal(19m, price.TaxRatePercent);
         Assert.Equal("EUR", price.Currency);
-        Assert.Equal("Encore Suite, monthly", price.Description);
-        Assert.Equal(11.89m, price.Gross);
+        Assert.Equal("Plus plan, monthly", price.Description);
+        Assert.Equal(14.28m, price.Gross);
     }
 
     [Fact]
@@ -96,15 +96,15 @@ public class ConfigPlanPriceResolverTests
     }
 
     [Fact]
-    // Plan ids are matched exactly: "Encore" is not "encore". Case-insensitive matching would let
+    // Plan ids are matched exactly: "Plus" is not "plus". Case-insensitive matching would let
     // two catalogue entries that differ in case resolve to one price.
     public async Task PlanIdsAreCaseSensitive()
     {
         var sut = Resolver(new()
         {
-            ["CashierMollie:Plans:encore:Amount"] = "9.99",
-            ["CashierMollie:Plans:encore:Description"] = "Encore",
+            ["CashierMollie:Plans:plus:Amount"] = "12.00",
+            ["CashierMollie:Plans:plus:Description"] = "Plus",
         });
-        await Assert.ThrowsAsync<CashierException>(() => sut.ResolveAsync("u1", "Encore"));
+        await Assert.ThrowsAsync<CashierException>(() => sut.ResolveAsync("u1", "Plus"));
     }
 }

@@ -757,10 +757,10 @@ public sealed class NativeBillingTests : IDisposable
     // pass any "live subscriptions only" check and then fail in the database -- after the charge.
     public async Task Upgrade_ReusingTheReplacedName_IsRefusedBeforeTheCharge()
     {
-        var pro = await SeedRegistered("pro", 9.99m, startedDaysAgo: 3, name: "modcockpit");
+        var pro = await SeedRegistered("pro", 9.99m, startedDaysAgo: 3, name: "bundle");
 
         await Assert.ThrowsAsync<CashierException>(() =>
-            _engine.UpgradeAsync(new TestBillable("u1", "cst_1", "mdt_1"), "modcockpit", "team", [pro]));
+            _engine.UpgradeAsync(new TestBillable("u1", "cst_1", "mdt_1"), "bundle", "team", [pro]));
 
         await _mollie.DidNotReceiveWithAnyArgs().CreateRecurringPaymentAsync(
             default!, default!, default, default!, default!, default!, default, default);
