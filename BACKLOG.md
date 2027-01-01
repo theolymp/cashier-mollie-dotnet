@@ -89,7 +89,7 @@ next major version.
 **Closed 2026-10-26:** both engines now guard `CreateSubscriptionAsync` and `SwapPlanAsync`, so
 there is no path through the library that accepts the flag and ignores it. One condition and one
 message, called from five sites. Measured first: neither known consumer calls an engine directly,
-so the new throw is inert for the fleet today.
+so the new throw is inert for the other repositories today.
 
 ### Shipped summaries are pinned against the capabilities we refuse (2026-11-09)
 
@@ -243,7 +243,7 @@ stay without. `MollieNative` still sends metadata with the first payment only.
 
 ### A cycle discounted to zero is delivered without a payment
 
-**Closed 2026-12-28 (unreleased), decided by root's acceptance criteria:** `Managed` sends nothing to
+**Closed 2026-12-28 (unreleased), decided by the acceptance criteria:** `Managed` sends nothing to
 Mollie, spends the coupon cycle and schedules the next item. `MollieNative` applies no coupon to any
 charge.
 
@@ -541,27 +541,18 @@ with `UnitPrice = 0m` by design, with a comment saying so. Proration depends on 
 
 ### Billing plan for 0.6.0: agreed 2026-11-14, built 2026-11-14 on `feat/billing-0.6`
 
-Robin confirmed the prices via root ("passt so, können wir später noch ändern"), so it was built,
-with the prices configurable rather than in code. Open after merge: a release (root's call), the
-consumer migration, and the test-mode run (test key and webhook release, both with Robin).
+The prices were confirmed by the maintainer, so the plan was built with the prices configurable rather than in code. Open after merge: a release, the consumer migration, and the test-mode run (test key and webhook release).
 
-**State 2026-11-23:** 0.6.0-beta.1 to beta.6 are published on nuget.org; identity runs beta.6 on dev
-(past_due cancel, resume claim, sync-save concurrency check). No further beta is planned before the
-test-mode run. The test-mode run is scripted in
+**State 2026-11-23:** 0.6.0-beta.1 to beta.6 are published on nuget.org; a consumer runs beta.6 in a non-production environment (past_due cancel, resume claim, sync-save concurrency check). No further beta is planned before the test-mode run. The test-mode run is scripted in
 `samples/CashierMollie.Sample` (`TESTMODE.md`: upgrade, surplus, downgrade with the booked amount
 change, early end, past due, invoice data) and waits only for the test key. Final 0.6.0 follows its
 `report` exiting 0. Open in it: whether Mollie accepts an interval of `1 days` (`ShortCycleDays`).
 
-Robin's decision, relayed by root on 2026-11-14: three tiers (single module from a suite, suite, all-inclusive),
-streamernet sold separately, monthly only, a 7-day trial per account, upgrades immediate with credit. This
-opens the gate on variant A above **once the prices are confirmed** -- root: "Kein Bau, bevor die Preise
-stehen." The unit catalogue (22 plan ids, net prices, the "contains" graph) lives in
-`modcockpit_management/billing/PREISMODELL-VORSCHLAG-2026-11-14.md` section 7; the consumer side is in
-`streamcore_identity`. The split was agreed with both sessions:
+The billing decision of 2026-11-14 opens the gate on variant A above **once the prices are confirmed**. The unit catalogue is maintained outside this repository. The split was agreed with the consumer:
 
 - **One subscription per unit.** The cycle is a fixed 30 days (Mollie interval `30 days`), not a calendar month.
 - **The library knows plan ids, not the catalogue.** Which subscriptions an upgrade replaces comes from the
-  consumer: `UpgradeAsync(owner, newPlanId, replaces)`, with identity passing the transitive set of the
+  consumer: `UpgradeAsync(owner, newPlanId, replaces)`, with the consumer passing the transitive set of the
   owner's active subscriptions that the new unit contains.
 - **Price seam** (draft): `IPlanPriceResolver<TKey>.ResolveAsync(owner, planId)` returns net amount, currency,
   tax rate and statement text. The library computes the charged gross as
@@ -573,8 +564,8 @@ stehen." The unit catalogue (22 plan ids, net prices, the "contains" graph) live
   `net x remaining whole days / 30`, rounded to the cent away from zero, with the current day counted as used.
   It is credited net against the new unit's net price; the remainder is taxed once and charged from the
   existing mandate; the new unit starts a fresh 30-day cycle today. **Credit beyond the first payment is
-  refunded** onto the replaced subscriptions' original payments rather than held. This is management's
-  preference and the cheaper build, because `IRefundService` exists.
+  refunded** onto the replaced subscriptions' original payments rather than held. This is the preferred
+  behaviour and the cheaper build, because `IRefundService` exists.
 - **Tax treatment changed since the old invoice** (a VAT id added): there is no offset. The full remaining
   value is refunded and the full price charged. The consumer decides this and passes it as an option.
 - **Downgrade:** it takes effect at the end of the paid cycle, without a refund. On MollieNative that means
@@ -582,19 +573,18 @@ stehen." The unit catalogue (22 plan ids, net prices, the "contains" graph) live
   swap sends an empty update (entry above), so this is new work, not existing behaviour.
 - **Schema:** refunding a remainder at the rate it was charged at needs net amount and tax rate stored per
   payment. These are new columns, so consumers need a migration, and 0.6.0 is a behaviour-changing release.
-- **Repricing** (asked by identity): Mollie charges a subscription on its own, so the library is not called
+- **Repricing** (requested by the consumer): Mollie charges a subscription on its own, so the library is not called
   before each recurring payment. The resolver runs at the first payment, at upgrade and at downgrade, and
   through `RepriceAsync(owner)`. The consumer calls `RepriceAsync` when the tax treatment changes; it
   re-resolves every active subscription of that owner and updates the Mollie amount from the next charge.
 - **Currency:** a resolved currency other than the configured `CashierMollieOptions.Currency` is rejected,
   never passed through.
 
-Estimate, 2026-11-14: library about 9 person-days, identity about 16 (identity's own figure). That covers
-the seam, variant A, upgrade with credit and refund, downgrade, a rounding matrix and one run against Mollie
-test mode. Outside it: invoices (sevdesk), module gating in the products, the `product_access` contract
-change for module licences, and tax-advisor sign-off on OSS and reverse charge. Unmeasured until test mode:
-how Mollie books an amount update in the middle of a cycle. Needed for that run: a test key in a 1Password
-environment, and the webhook path released past the whitelist.
+Scope, 2026-11-14: the seam, variant A, upgrade with credit and refund, downgrade, a rounding matrix and one run
+against Mollie test mode. Outside it: invoicing, access gating in the consuming application, the access contract
+for module licences, and tax sign-off on OSS and reverse charge. Unmeasured until test mode:
+how Mollie books an amount update in the middle of a cycle. Needed for that run: a test key in the secret store,
+and the webhook path released past the whitelist.
 
 ---
 
@@ -700,7 +690,7 @@ a fourth. Do not read a number off this page; the run prints the current set. Wh
   five MIT clauses present, so not a fragment, and **nothing after the closing clause**, so plain
   MIT rather than MIT-plus-a-condition. That last check is the one that would have caught
   SqlClient.SNI, where the comfortable guess was wrong. Measured twice independently -- elsewhere
-  in the fleet from the network copy, here from the local package cache, same bytes. The nuspec
+  in the other repositories, from the network copy, here from the local package cache, same bytes. The nuspec
   pins repository commit `9c6f40725eee9f687e7d369a0bded64664ad38d2`, an immovable ref for
   re-checking, unlike `xunit.abstractions` whose declared URL points at a moving branch.
   **Re-read for 4.20.0 on 2026-11-12**, because the resolution is version-bound and the bump made
@@ -756,7 +746,7 @@ measured: `GPL-3.0-only`→3, `LGPL-2.1-only`→1, `MPL-2.0`→0, `MPL-1.1`→1,
 Every class is asserted to belong to exactly one tier, so adding a class and forgetting to tier it
 is a failed self-test rather than a finding no branch reports. The script announces that condition on every green run instead of leaving it
 in a comment nobody reads on the day it comes true -- a date in exactly this area has already been
-missed by three weeks once in this fleet.
+missed by three weeks once in these repositories.
 
 **That wording is a correction, and the reason is worth keeping.** Until 2026-11-07 this said "every
 component carries a license the classifier can name", which was the same set as permissive when it
@@ -785,8 +775,8 @@ and **zero in any weak-copyleft class** -- known-positive, the classifier does r
 `LGPL-2.1-only` and `EPL-2.0`, so the zero is a real negative and not a blind spot. The choice
 therefore costs nothing today, which is exactly how it would reach whoever cuts a tag: unnoticed
 until the first MPL dependency arrives, then decided under time pressure by the owner of a red
-build. **It belongs answered before the flip.** Raised with root; the same mismatch was found
-independently across the fleet, between a policy with three tiers and a tool with two.
+build. **It belongs answered before the flip.** Raised internally; the same mismatch was found
+independently across other repositories, between a policy with three tiers and a tool with two.
 
 **A count where membership was needed, found by accident and worth the entry.** The report
 iterates the *solution* BOM and marks each component shipped or test-only, so a component present
@@ -983,7 +973,7 @@ before 0.6.0 final.**
 
 ### Dependency updates: Dependabot, plus a monthly check of the service images (2026-12-12)
 
-Renovate never ran here (no app installed, no PR, no dashboard). Root decided on Dependabot instead
+Renovate never ran here (no app installed, no PR, no dashboard). The decision was Dependabot instead
 (option C, 2026-12-12): built into GitHub, no external app. `renovate.json` is removed;
 `.github/dependabot.yml` updates GitHub Actions (pinned by SHA) and NuGet weekly, grouped, with
 majors as single PRs and EF Core/Npgsql/Pkcs held below 11 (ADR-0016). Dependabot does **not** merge
@@ -1000,13 +990,13 @@ date here.
 ### The merge gate (2026-11-12; Renovate history below)
 
 `renovate.json` exists since 2026-11-12 and validates (`renovate-config-validator --strict`).
-**It does nothing yet, measured:** this repository lives on GitHub, the fleet's Renovate does not
+**It does nothing yet, measured:** this repository lives on GitHub, the other repositories' Renovate does not
 reach it, and no Renovate app has ever acted here -- zero pull requests of any author, no
 onboarding PR, no dependency-dashboard issue, one branch (`main`), read from the public API. So
 until the first half below is done, nothing updates itself, and every version here moves only
 when someone moves it by hand, which is the state this entry exists to end.
 
-The config follows the fleet's rule set: patch, minor, digest and lock-file maintenance merge
+The config follows the other repositories' rule set: patch, minor, digest and lock-file maintenance merge
 automatically, **majors get a PR of their own without dashboard approval** (approval would create
 no PR at all), and EF Core, Npgsql and the Pkcs CVE pin are held below 11 and the SDK below 12
 (ADR-0016). Majors open today, measured 2026-11-12, all left out of the manual bump on purpose:
@@ -1023,7 +1013,7 @@ not have, so they are the maintainer's:
 1. **Gate first.** A ruleset (or branch protection) on `main` requiring the status check
    `build-and-test` -- that is the check name the jobs API reports. Decision inside it: a required
    check also applies to direct pushes, so either the pushing account is on the bypass list or
-   work moves to PRs. Then the evidence, the GitHub counterpart of the fleet's 405: open a PR
+   work moves to PRs. Then the evidence, the GitHub counterpart of the other repositories' 405: open a PR
    whose check is red and call `PUT /repos/theolymp/cashier-mollie-dotnet/pulls/<n>/merge`; the
    answer must be **405** naming the required check. A merge that succeeds there means the gate
    is not on, whatever the settings page shows.
@@ -1049,7 +1039,7 @@ Superseded 2026-12-12: no Renovate app; Dependabot instead (section above).
 
 ### Absolute build paths: removed from the artifact, still live in published images (2026-11-08)
 
-Pantheon found absolute build paths inside release images; the CRA evidence rests on image digest
+The release-image check found absolute build paths inside release images; the CRA evidence rests on image digest
 plus release SBOM, so deterministic paths are what make two builds of one source comparable. This
 repository is unusual in the rollout: **our** path showed up in **another** repository's image,
 because `CashierMollie.dll` is published to nuget.org and consumed from there.
