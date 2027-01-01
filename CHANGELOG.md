@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 Not yet run against Mollie's test mode with this Mollie.Api version.
 
+### Added (hold on the cancellation for non-payment)
+- `IDunningHold<TKey>`, optional: register one to suspend the dunning job's cancellation of a single
+  subscription. It is asked right before the cancellation and before any call to Mollie; `true` or
+  an exception leaves the subscription as it is until a later pass. Without a registration nothing
+  changes. Reminders and `HasAccess` are unaffected. No migration. See "Dunning" in the README.
+
 ### Changed (crash-safe refunds)
 - **Migration required:** new table `cashier_refund_requests`. Add a migration before you deploy;
   no existing column or row changes. (`Refund.Status` is now a concurrency token, which needs no DDL.)

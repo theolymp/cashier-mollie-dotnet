@@ -28,6 +28,7 @@ public partial class DunningService<TKey> where TKey : IEquatable<TKey>
     private readonly DunningOptions _options;
     private readonly ILogger<DunningService<TKey>> _logger;
     private readonly TimeProvider _time = TimeProvider.System;
+    private readonly IDunningHold<TKey>? _hold;
 
     /// <summary>Initializes a new instance of <see cref="DunningService{TKey}"/>.</summary>
     public DunningService(CashierDbContext<TKey> db, IMollieClientService mollie,
@@ -53,6 +54,19 @@ public partial class DunningService<TKey> where TKey : IEquatable<TKey>
     {
         ArgumentNullException.ThrowIfNull(time);
         _time = time;
+    }
+
+    /// <summary>
+    /// As the constructor with a clock, with a hold on the cancellation for non-payment. The
+    /// container picks this one when an <see cref="IDunningHold{TKey}"/> is registered.
+    /// </summary>
+    public DunningService(CashierDbContext<TKey> db, IMollieClientService mollie,
+        ICashierEventDispatcher eventDispatcher, IOptions<CashierMollieOptions> options,
+        ILogger<DunningService<TKey>> logger, TimeProvider time, IDunningHold<TKey> hold)
+        : this(db, mollie, eventDispatcher, options, logger, time)
+    {
+        ArgumentNullException.ThrowIfNull(hold);
+        _hold = hold;
     }
 
     /// <summary>Runs one pass. Returns how many reminders and cancellations it dispatched.</summary>
@@ -134,6 +148,9 @@ public partial class DunningService<TKey> where TKey : IEquatable<TKey>
     private async Task<bool> CancelForNonPaymentAsync(Subscription<TKey> subscription, decimal total,
         DateTimeOffset now, CancellationToken ct)
     {
+        if (await IsHeldAsync(subscription, ct))
+            return false;
+
         // Mollie first, and nothing local before it: if the call fails or the process dies, the
         // row is unchanged and the next pass tries again. Mollie's state is checked first, so a
         // pass after a cancellation that went through but was never saved does not cancel twice.
@@ -157,6 +174,25 @@ public partial class DunningService<TKey> where TKey : IEquatable<TKey>
         return true;
     }
 
+    private async Task<bool> IsHeldAsync(Subscription<TKey> subscription, CancellationToken ct)
+    {
+        if (_hold is null)
+            return false;
+
+        try
+        {
+            return await _hold.IsHeldAsync(subscription, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            // Fail closed. This includes a timeout of the hold's own (an OperationCanceledException
+            // although ct is not cancelled), which must not end the pass for the others.
+            LogHoldFailed(subscription.Id, ex);
+            _db.Entry(subscription).State = EntityState.Detached;
+            return true;
+        }
+    }
+
     private async Task DispatchAsync<TEvent>(TEvent @event, long subscriptionId, CancellationToken ct)
         where TEvent : notnull
     {
@@ -176,6 +212,10 @@ public partial class DunningService<TKey> where TKey : IEquatable<TKey>
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Dunning failed for subscription {SubscriptionId}")]
     private partial void LogSubscriptionFailed(long subscriptionId, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Dunning hold failed for subscription {SubscriptionId}; it is not cancelled on this pass")]
+    private partial void LogHoldFailed(long subscriptionId, Exception ex);
 
     [LoggerMessage(Level = LogLevel.Error,
         Message = "Dunning event for subscription {SubscriptionId} was recorded but its dispatch failed")]

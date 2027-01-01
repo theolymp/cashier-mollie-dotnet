@@ -571,6 +571,26 @@ CashierMollie supports two billing strategies via the `IBillingEngine<TKey>` str
   concurrency token, so a reminder is dispatched at most once. A `past_due` row from before 0.6.0
   has no `PastDueSince` and no access until the job fills it in from its oldest outstanding
   payment, counting reminder days already passed as sent.
+- <a id="dunning-hold"></a>**Holding the cancellation.** To let a person check a case first,
+  register an `IDunningHold<TKey>`:
+
+  ```csharp
+  public sealed class ReviewHold(AppDbContext db) : IDunningHold<string>
+  {
+      public async ValueTask<bool> IsHeldAsync(Subscription<string> subscription, CancellationToken ct = default)
+          => await db.DunningHolds.AnyAsync(h => h.SubscriptionId == subscription.Id, ct);
+  }
+
+  services.AddScoped<IDunningHold<string>, ReviewHold>();
+  ```
+
+  From `CancelAfterDays` on, the job asks it for each subscription right before cancelling. While it
+  answers `true`, Mollie is not called, `EndsAt` stays empty, no event is dispatched, and the next
+  pass asks again; once it answers `false`, that pass cancels. If it throws, the subscription is not
+  cancelled, the error is logged and the other subscriptions are processed. It holds only the
+  cancellation: reminders are unchanged, and `HasAccess` still ends after `GraceDays`. A
+  cancellation by your own code or by Mollie is not asked about, and with several holds registered
+  only the last one counts, as usual in the container.
 - **Termination for good cause.** `CancelImmediatelyWithRefundAsync(owner, name)` ends the
   subscription now, at Mollie too, and refunds the unused whole days of the paid cycle. An ordinary
   `CancelAsync` refunds nothing and runs to the end of the paid cycle.
@@ -1013,7 +1033,7 @@ the webhook found no local row for it.
 | `SubscriptionPastDue<TKey>` | A priced cycle payment failed; the subscription is `past_due` and no longer active |
 | `SubscriptionPaymentRecovered<TKey>` | The last outstanding payment of a `past_due` subscription was paid; it is active again |
 | `DunningReminderDue<TKey>` | Dunning reminder day reached for a `past_due` subscription (`Dunning:Enabled`); carries the oldest outstanding payment, the total, days past due, reminder number and whether access has ended |
-| `SubscriptionCancelledForNonPayment<TKey>` | Dunning cancelled a `past_due` subscription on `Dunning:CancelAfterDays` (at Mollie on MollieNative); the debt stays payable |
+| `SubscriptionCancelledForNonPayment<TKey>` | Dunning cancelled a `past_due` subscription on `Dunning:CancelAfterDays` (at Mollie on MollieNative), unless an [`IDunningHold`](#dunning-hold) held it; the debt stays payable |
 | `SubscriptionQuantityUpdated<TKey>` | Subscription quantity was updated |
 | `OrderPaymentPaid<TKey>` | A payment was successfully processed |
 | `OrderPaymentFailed<TKey>` | A payment attempt failed -- see [who retries](#who-retries-a-failed-payment-read-before-handling-orderpaymentfailed) |
