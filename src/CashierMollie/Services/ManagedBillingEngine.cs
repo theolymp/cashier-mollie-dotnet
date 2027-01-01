@@ -321,7 +321,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     /// <inheritdoc />
     public Task<OutstandingPaymentResult> PayOutstandingAsync(IBillable<TKey> owner, Subscription<TKey> subscription,
         string? redirectUrl = null, CancellationToken ct = default) =>
-        NativeSubscriptions.PayOutstandingAsync(_db, _mollieClient, _options, owner, subscription, redirectUrl, ct);
+        NativeSubscriptions.PayOutstandingAsync(_db, _mollieClient, _options, owner, subscription, redirectUrl,
+            _time.GetUtcNow(), ct);
 
     /// <summary>Not supported on the Managed engine.</summary>
     public Task<EarlyEndResult> CancelImmediatelyWithRefundAsync(Subscription<TKey> subscription,

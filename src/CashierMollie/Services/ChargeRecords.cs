@@ -50,6 +50,7 @@ internal static partial class ChargeRecords
                         Amount = charge.Amount,
                         Currency = charge.Currency,
                         MollieMandateId = charge.MollieMandateId,
+                        CreatedAt = now,
                     });
                 }
 

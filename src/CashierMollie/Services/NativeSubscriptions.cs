@@ -126,7 +126,8 @@ internal static partial class NativeSubscriptions
     /// </summary>
     internal static async Task<OutstandingPaymentResult> PayOutstandingAsync<TKey>(CashierDbContext<TKey> db,
         IMollieClientService mollie, CashierMollieOptions options, IBillable<TKey> owner,
-        Subscription<TKey> subscription, string? redirectUrl, CancellationToken ct) where TKey : IEquatable<TKey>
+        Subscription<TKey> subscription, string? redirectUrl, DateTimeOffset now, CancellationToken ct)
+        where TKey : IEquatable<TKey>
     {
         if (!owner.Id.Equals(subscription.OwnerId))
             throw new CashierException($"Subscription {subscription.Id} belongs to another owner.");
@@ -173,6 +174,7 @@ internal static partial class NativeSubscriptions
             TaxRatePercent = oldest.TaxRatePercent,
             CreditNet = oldest.CreditNet,
             SettlesPaymentId = oldest.Id,
+            CreatedAt = now,
         });
         await db.SaveChangesAsync(ct);
 

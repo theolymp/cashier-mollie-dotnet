@@ -101,6 +101,17 @@ public sealed class LifecycleClockTests : IDisposable
         Assert.True(sub.IsEnded(Start));
     }
 
+    [Fact]
+    public async Task AOneOffChargeIsStampedOnTheClock()
+    {
+        Build();
+        var owner = await OwnerWithMandateAsync();
+
+        await Cashier(c => c.NewCharge(owner, 5m, "order-1").CreateAsync());
+
+        Assert.Equal(Start, Assert.Single(await All<Payment<string>>()).CreatedAt);
+    }
+
     [Theory]
     [InlineData("MollieNative")]
     [InlineData("Managed")]

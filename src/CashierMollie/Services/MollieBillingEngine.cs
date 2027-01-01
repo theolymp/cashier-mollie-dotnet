@@ -1084,7 +1084,8 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     /// <inheritdoc />
     public Task<OutstandingPaymentResult> PayOutstandingAsync(IBillable<TKey> owner,
         Subscription<TKey> subscription, string? redirectUrl = null, CancellationToken ct = default) =>
-        NativeSubscriptions.PayOutstandingAsync(_db, _mollieClient, _options, owner, subscription, redirectUrl, ct);
+        NativeSubscriptions.PayOutstandingAsync(_db, _mollieClient, _options, owner, subscription, redirectUrl,
+            _time.GetUtcNow(), ct);
 
     /// <inheritdoc />
     public async Task<EarlyEndResult> CancelImmediatelyWithRefundAsync(Subscription<TKey> subscription,
