@@ -261,6 +261,13 @@ Critical/High): `HasAccess` compares a system-clock `EndsAt` with the dunning cl
 clock far from real time (README says start it now). Moving the rest needs a `TimeProvider` in
 both engines' cancel paths.
 
+**Rest closed 2027-01-01 (unreleased):** cycles, trials, grace, cancel/resume/upgrade, webhook,
+sync and refunds read the registered `TimeProvider` (`Tests/Services/LifecycleClockTests`, clock in
+2000, red before). On the system clock on purpose: the EF row timestamps (`CashierDbContext.Stamp`,
+model defaults), the registration claim age (compared with `UpdatedAt`), the uniqueness part of the
+sync event key, and the parameterless `Subscription` methods (pass the time to the overloads). A row
+written before the upgrade only differs from the clock when a fake one is registered.
+
 ### Managed charging: open after the dunning review (2026-11-24, pre-existing)
 
 Found by the security review of Managed dunning; none of it was introduced there.

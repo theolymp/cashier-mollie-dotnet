@@ -61,9 +61,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     }
 
     /// <summary>
-    /// As the constructor without it, with the clock of the dunning schedule: when a subscription
-    /// becomes <c>past_due</c>, the reminder and cancel days, and the grace period of
-    /// <c>HasAccess</c>. Billing cycles still read the system clock.
+    /// As the constructor without it, with the clock of the subscription lifecycle and the
+    /// dunning schedule: billing cycles, trials, grace periods, cancellations and <c>HasAccess</c>.
     /// </summary>
     public ManagedBillingEngine(
         CashierDbContext<TKey> db,
@@ -110,7 +109,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
         };
 
         if (options.TrialDays > 0)
-            subscription.TrialEndsAt = DateTimeOffset.UtcNow.AddDays(options.TrialDays);
+            subscription.TrialEndsAt = _time.GetUtcNow().AddDays(options.TrialDays);
 
         _db.Subscriptions.Add(subscription);
         await _db.SaveChangesAsync(ct);
@@ -139,6 +138,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
 
             var localPayment = new Payment<TKey>
             {
+                CreatedAt = _time.GetUtcNow(),
                 OwnerId = owner.Id,
                 SubscriptionId = subscription.Id,
                 MolliePaymentId = molliePayment.Id,
@@ -155,7 +155,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
         else
         {
             // Direct activation — mandate exists or mandate-only mode
-            var now = DateTimeOffset.UtcNow;
+            var now = _time.GetUtcNow();
             subscription.Status = SubscriptionStatus.Active;
             subscription.CycleStartedAt = now;
 
@@ -216,18 +216,18 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
         if (subscription.Status == SubscriptionStatus.Pending)
         {
             // Never started: no access to run out, not even a trial.
-            subscription.EndsAt = DateTimeOffset.UtcNow;
+            subscription.EndsAt = _time.GetUtcNow();
             subscription.TrialEndsAt = null;
         }
         else if (immediately)
         {
-            subscription.EndsAt = DateTimeOffset.UtcNow;
+            subscription.EndsAt = _time.GetUtcNow();
         }
         else
         {
             int graceDays = _options.GracePeriodDays;
             subscription.EndsAt = subscription.CycleStartedAt?.AddDays(graceDays)
-                ?? DateTimeOffset.UtcNow.AddDays(graceDays);
+                ?? _time.GetUtcNow().AddDays(graceDays);
         }
 
         subscription.Status = SubscriptionStatus.Cancelled;
@@ -243,7 +243,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     public async Task ResumeSubscriptionAsync(Subscription<TKey> subscription,
         CancellationToken ct = default)
     {
-        if (subscription.IsEnded())
+        if (subscription.IsEnded(_time.GetUtcNow()))
             throw new CashierException($"Subscription {subscription.Id} has ended and cannot be resumed.");
 
         subscription.EndsAt = null;
@@ -321,7 +321,8 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
     /// <inheritdoc />
     public Task<OutstandingPaymentResult> PayOutstandingAsync(IBillable<TKey> owner, Subscription<TKey> subscription,
         string? redirectUrl = null, CancellationToken ct = default) =>
-        NativeSubscriptions.PayOutstandingAsync(_db, _mollieClient, _options, owner, subscription, redirectUrl, ct);
+        NativeSubscriptions.PayOutstandingAsync(_db, _mollieClient, _options, owner, subscription, redirectUrl,
+            _time.GetUtcNow(), ct);
 
     /// <summary>Not supported on the Managed engine.</summary>
     public Task<EarlyEndResult> CancelImmediatelyWithRefundAsync(Subscription<TKey> subscription,
@@ -483,7 +484,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
 
     public async Task ProcessDueItemsAsync(CancellationToken ct = default)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _time.GetUtcNow();
 
         await ScheduleMissingFirstItemsAsync(now, ct);
 
@@ -814,6 +815,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                 // UnitPrice as stored and cannot know how much tax it contains.
                 Payment<TKey>? payment = molliePayment is null ? null : new Payment<TKey>
                 {
+                    CreatedAt = _time.GetUtcNow(),
                     OwnerId = item.OwnerId,
                     SubscriptionId = subscription.Id,
                     MolliePaymentId = molliePayment.Id,
@@ -946,6 +948,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
                     new OrderPaymentFailed<TKey>(
                         new Payment<TKey>
                         {
+                            CreatedAt = _time.GetUtcNow(),
                             OwnerId = item.OwnerId,
                             SubscriptionId = item.SubscriptionId,
                             // Gross, deliberately: the discount is computed inside the try block,
@@ -991,6 +994,7 @@ public partial class ManagedBillingEngine<TKey> : IBillingEngine<TKey> where TKe
         var failedAt = _time.GetUtcNow();
         var failed = new Payment<TKey>
         {
+            CreatedAt = _time.GetUtcNow(),
             OwnerId = item.OwnerId,
             SubscriptionId = subscription.Id,
             MolliePaymentId = $"{RefusedChargePrefix}{item.Id}",

@@ -72,8 +72,8 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     }
 
     /// <summary>
-    /// As the constructor without it, with the clock of the event outbox: the lease of a recorded
-    /// event and the retry delay after a handler failed. Billing cycles still read the system clock.
+    /// As the constructor without it, with the clock of the subscription lifecycle (billing
+    /// cycles, trials, grace periods, cancellations) and of the event outbox.
     /// </summary>
     public MollieBillingEngine(
         CashierDbContext<TKey> db,
@@ -158,7 +158,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
             NativeSubscriptions.ApplyPrice(subscription, price);
 
         if (options.TrialDays > 0)
-            subscription.TrialEndsAt = DateTimeOffset.UtcNow.AddDays(options.TrialDays);
+            subscription.TrialEndsAt = _time.GetUtcNow().AddDays(options.TrialDays);
 
         _db.Subscriptions.Add(subscription);
         await _db.SaveChangesAsync(ct);
@@ -182,7 +182,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         if (price == null)
         {
             // Mandate-only: local and active, nothing registered at Mollie.
-            subscription.CycleStartedAt = DateTimeOffset.UtcNow;
+            subscription.CycleStartedAt = _time.GetUtcNow();
             await ActivateAsync(subscription, owner.Id, ct);
             return new SubscriptionResult<TKey>(subscription, null, false);
         }
@@ -203,6 +203,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
 
             _db.Payments.Add(new Payment<TKey>
             {
+                CreatedAt = _time.GetUtcNow(),
                 OwnerId = owner.Id,
                 SubscriptionId = subscription.Id,
                 MolliePaymentId = molliePayment.Id,
@@ -218,7 +219,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         }
 
         string mandateId = owner.MollieMandateId!;
-        var now = DateTimeOffset.UtcNow;
+        var now = _time.GetUtcNow();
 
         if (onTrial)
         {
@@ -237,6 +238,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
 
             var firstCycle = new Payment<TKey>
             {
+                CreatedAt = _time.GetUtcNow(),
                 OwnerId = owner.Id,
                 SubscriptionId = subscription.Id,
                 MolliePaymentId = molliePayment.Id,
@@ -336,7 +338,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     private async Task CancelAsync(Subscription<TKey> subscription, bool immediately, RefundPlan? refunds,
         CancellationToken ct)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _time.GetUtcNow();
         bool pastDue = subscription.Status == SubscriptionStatus.PastDue;
         if (subscription.Status == SubscriptionStatus.Pending)
         {
@@ -485,12 +487,12 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     public async Task ResumeSubscriptionAsync(Subscription<TKey> subscription,
         CancellationToken ct = default)
     {
-        if (subscription.IsEnded())
+        if (subscription.IsEnded(_time.GetUtcNow()))
             throw new CashierException($"Subscription {subscription.Id} has ended and cannot be resumed.");
 
         if (NativeSubscriptions.IsPriced(subscription)
             && subscription.Status == SubscriptionStatus.Cancelled
-            && subscription.EndsAt > DateTimeOffset.UtcNow)
+            && subscription.EndsAt > _time.GetUtcNow())
         {
             // Mollie's next charge is the day the cancellation would have taken effect.
             string mandateId = await NativeSubscriptions.LatestMandateAsync(_db, subscription.OwnerId, ct)
@@ -636,7 +638,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     {
         ArgumentNullException.ThrowIfNull(replaces);
         options ??= new UpgradeOptions();
-        var now = DateTimeOffset.UtcNow;
+        var now = _time.GetUtcNow();
 
         // ── Refuse before anything moves ────────────────────────────────
         if (replaces.Count == 0)
@@ -734,6 +736,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         {
             payment = new Payment<TKey>
             {
+                CreatedAt = _time.GetUtcNow(),
                 OwnerId = owner.Id,
                 Subscription = subscription,
                 MolliePaymentId = molliePayment.Id,
@@ -969,7 +972,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
 
             var request = RefundRequests.Add(_db, p,
                 FormattableString.Invariant($"{RefundRequests.ReservedPrefix}unused:{replaced.Id}:{cycle}:{p.Id}"),
-                gross, $"Unused days of {replaced.Plan}");
+                gross, $"Unused days of {replaced.Plan}", _time.GetUtcNow());
             share.Parts.Add(new PlannedRefund(p, request, coveredNet));
             share.LeftNet = Math.Max(0m, share.LeftNet - coveredNet);
         }
@@ -1048,7 +1051,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
                     continue;
 
                 NativeSubscriptions.ApplyPrice(subscription, price);
-                var now = DateTimeOffset.UtcNow;
+                var now = _time.GetUtcNow();
                 DateTimeOffset start = subscription.TrialEndsAt > now
                     ? subscription.TrialEndsAt.Value
                     : subscription.CycleStartedAt is { } started
@@ -1081,7 +1084,8 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
     /// <inheritdoc />
     public Task<OutstandingPaymentResult> PayOutstandingAsync(IBillable<TKey> owner,
         Subscription<TKey> subscription, string? redirectUrl = null, CancellationToken ct = default) =>
-        NativeSubscriptions.PayOutstandingAsync(_db, _mollieClient, _options, owner, subscription, redirectUrl, ct);
+        NativeSubscriptions.PayOutstandingAsync(_db, _mollieClient, _options, owner, subscription, redirectUrl,
+            _time.GetUtcNow(), ct);
 
     /// <inheritdoc />
     public async Task<EarlyEndResult> CancelImmediatelyWithRefundAsync(Subscription<TKey> subscription,
@@ -1092,7 +1096,7 @@ public partial class MollieBillingEngine<TKey> : IBillingEngine<TKey> where TKey
         if (subscription.Status != SubscriptionStatus.Active || subscription.EndsAt.HasValue)
             throw new CashierException($"Subscription {subscription.Id} is not active; nothing is left to end or refund.");
 
-        var now = DateTimeOffset.UtcNow;
+        var now = _time.GetUtcNow();
         var (days, value) = NativeSubscriptions.UnusedValue(subscription, _options, now);
 
         // Stop the charging first: a refund that fails afterwards leaves money owed, while the

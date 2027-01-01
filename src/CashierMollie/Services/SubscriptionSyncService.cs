@@ -40,7 +40,7 @@ public partial class SubscriptionSyncService<TKey> where TKey : IEquatable<TKey>
         _logger = logger;
     }
 
-    /// <summary>As the constructor without it, with the clock of the dunning schedule.</summary>
+    /// <summary>As the constructor without it, with the clock of the lifecycle and dunning.</summary>
     public SubscriptionSyncService(CashierDbContext<TKey> db, IMollieClientService mollie,
         ICashierEventDispatcher eventDispatcher, IOptions<CashierMollieOptions> options,
         ILogger<SubscriptionSyncService<TKey>> logger, TimeProvider time)
@@ -95,9 +95,9 @@ public partial class SubscriptionSyncService<TKey> where TKey : IEquatable<TKey>
             subscription.MollieSubscriptionId!, ct);
         string status = atMollie.Status?.ToLowerInvariant() ?? string.Empty;
         bool paused = subscription.Status == SubscriptionStatus.Paused;
-        var now = DateTimeOffset.UtcNow;
+        var now = _time.GetUtcNow();
         var outbox = new OutboxService<TKey>(_db, _eventDispatcher, _options.Outbox, _logger, _time);
-        string key = FormattableString.Invariant($"{subscription.Id}:{subscription.MollieSubscriptionId}:{now.UtcTicks}");
+        string key = FormattableString.Invariant($"{subscription.Id}:{subscription.MollieSubscriptionId}:{DateTimeOffset.UtcNow.UtcTicks}");
 
         if (status is "canceled" or "completed")
         {
