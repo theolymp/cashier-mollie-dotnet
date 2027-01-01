@@ -16,8 +16,8 @@ namespace CashierMollie.Services;
 /// "CashierMollie": {
 ///   "DefaultTaxRatePercent": 19,
 ///   "Plans": {
-///     "encore": { "Amount": "9.99", "Description": "Encore Suite, monthly" },
-///     "shield": { "Amount": "7.99", "Description": "Shield Suite, monthly", "TaxRatePercent": 0 }
+///     "plus": { "Amount": "12.00", "Description": "Plus plan, monthly" },
+///     "basic": { "Amount": "5.00", "Description": "Basic plan, monthly", "TaxRatePercent": 0 }
 ///   }
 /// }
 /// </code>
