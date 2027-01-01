@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Net;
 using System.Reflection;
 using System.Text.Json.Nodes;
+using CashierMollie.Interfaces;
 using CashierMollie.Services;
 using Mollie.Api.Client;
 using static CashierMollie.Tests.TestHelpers.RecordingMollie;
@@ -156,6 +158,35 @@ public class MollieWireTests
     }
 
     [Fact]
+    public async Task ListRefunds_FollowsTheCursor()
+    {
+        var mollie = new RecordingMollie()
+            .Answer(List("refunds", Refund, "https://api.mollie.com/v2/payments/tr_1/refunds?from=re_next&limit=250"))
+            .Answer(List("refunds", Refund));
+
+        var refunds = await mollie.Service.ListRefundsAsync("tr_1", default);
+
+        Assert.Equal(2, refunds.Count);
+        Assert.Equal(["/v2/payments/tr_1/refunds?limit=250", "/v2/payments/tr_1/refunds?from=re_next&limit=250"],
+            mollie.Sent.Select(s => s.PathAndQuery));
+    }
+
+    // The chargeback idempotency key prints the amount as it was read, so a lost scale would key the
+    // same chargeback anew after an upgrade.
+    [Theory]
+    [InlineData("EUR", "10.00")]
+    [InlineData("EUR", "10.50")]
+    [InlineData("JPY", "1000")]
+    public async Task AnAmountFromMollieKeepsItsScale(string currency, string value)
+    {
+        var mollie = new RecordingMollie().Answer(Payment(amount: value, currency: currency));
+
+        var payment = await mollie.Service.GetPaymentAsync("tr_1", default);
+
+        Assert.Equal(value, payment.Amount.Value.ToString(CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
     public async Task FindCustomerPayment_FollowsTheCursorAndComparesInstants()
     {
         var since = new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero);
@@ -198,24 +229,31 @@ public class MollieWireTests
 
     private static readonly Dictionary<string, Func<MollieClientService, Task>> Calls = new()
     {
-        ["createCustomer"] = s => s.CreateCustomerAsync("n", null, default),
-        ["getCustomer"] = s => s.GetCustomerAsync("cst_1", default),
-        ["updateCustomer"] = s => s.UpdateCustomerAsync("cst_1", "n", null, default),
-        ["firstPayment"] = s => s.CreateFirstPaymentAsync("cst_1", 1m, "EUR", "d", Hook, Hook, null, default),
-        ["recurringPayment"] = s => s.CreateRecurringPaymentAsync("cst_1", "mdt_1", 1m, "EUR", "d", Hook, null, default),
-        ["getPayment"] = s => s.GetPaymentAsync("tr_1", default),
-        ["findPayment"] = s => s.FindCustomerPaymentAsync("cst_1", "k", "v", DateTimeOffset.MinValue, default),
-        ["createSubscription"] = s => s.CreateSubscriptionAsync("cst_1", 1m, "EUR", "1 month", "d", Hook, null, null, null, default),
-        ["getSubscription"] = s => s.GetSubscriptionAsync("cst_1", "sub_1", default),
-        ["cancelSubscription"] = s => s.CancelSubscriptionAsync("cst_1", "sub_1", default),
-        ["updateSubscription"] = s => s.UpdateSubscriptionAsync("cst_1", "sub_1", 1m, null, null, default),
-        ["updateSubscriptionMandate"] = s => s.UpdateSubscriptionMandateAsync("cst_1", "sub_1", "mdt_1", default),
-        ["getMandate"] = s => s.GetMandateAsync("cst_1", "mdt_1", default),
-        ["listMandates"] = s => s.GetMandateListAsync("cst_1", default),
-        ["revokeMandate"] = s => s.RevokeMandateAsync("cst_1", "mdt_1", default),
-        ["createRefund"] = s => s.CreateRefundAsync("tr_1", 1m, "EUR", null, null, default),
-        ["getRefund"] = s => s.GetRefundAsync("tr_1", "re_1", default),
+        [nameof(MollieClientService.CreateCustomerAsync)] = s => s.CreateCustomerAsync("n", null, default),
+        [nameof(MollieClientService.GetCustomerAsync)] = s => s.GetCustomerAsync("cst_1", default),
+        [nameof(MollieClientService.UpdateCustomerAsync)] = s => s.UpdateCustomerAsync("cst_1", "n", null, default),
+        [nameof(MollieClientService.CreateFirstPaymentAsync)] = s => s.CreateFirstPaymentAsync("cst_1", 1m, "EUR", "d", Hook, Hook, null, default),
+        [nameof(MollieClientService.CreateRecurringPaymentAsync)] = s => s.CreateRecurringPaymentAsync("cst_1", "mdt_1", 1m, "EUR", "d", Hook, null, default),
+        [nameof(MollieClientService.GetPaymentAsync)] = s => s.GetPaymentAsync("tr_1", default),
+        [nameof(MollieClientService.FindCustomerPaymentAsync)] = s => s.FindCustomerPaymentAsync("cst_1", "k", "v", DateTimeOffset.MinValue, default),
+        [nameof(MollieClientService.CreateSubscriptionAsync)] = s => s.CreateSubscriptionAsync("cst_1", 1m, "EUR", "1 month", "d", Hook, null, null, null, default),
+        [nameof(MollieClientService.GetSubscriptionAsync)] = s => s.GetSubscriptionAsync("cst_1", "sub_1", default),
+        [nameof(MollieClientService.CancelSubscriptionAsync)] = s => s.CancelSubscriptionAsync("cst_1", "sub_1", default),
+        [nameof(MollieClientService.UpdateSubscriptionAsync)] = s => s.UpdateSubscriptionAsync("cst_1", "sub_1", 1m, null, null, default),
+        [nameof(MollieClientService.UpdateSubscriptionMandateAsync)] = s => s.UpdateSubscriptionMandateAsync("cst_1", "sub_1", "mdt_1", default),
+        [nameof(MollieClientService.GetMandateAsync)] = s => s.GetMandateAsync("cst_1", "mdt_1", default),
+        [nameof(MollieClientService.GetMandateListAsync)] = s => s.GetMandateListAsync("cst_1", default),
+        [nameof(MollieClientService.RevokeMandateAsync)] = s => s.RevokeMandateAsync("cst_1", "mdt_1", default),
+        [nameof(MollieClientService.CreateRefundAsync)] = s => s.CreateRefundAsync("tr_1", 1m, "EUR", null, null, default),
+        [nameof(MollieClientService.GetRefundAsync)] = s => s.GetRefundAsync("tr_1", "re_1", default),
+        [nameof(MollieClientService.ListRefundsAsync)] = s => s.ListRefundsAsync("tr_1", default),
     };
+
+    // A new facade method without an entry above would go out untested.
+    [Fact]
+    public void EveryMethodOfTheFacadeAnswersAnError() =>
+        Assert.Equal(typeof(IMollieClientService).GetMethods().Select(m => m.Name).Order(StringComparer.Ordinal),
+            Calls.Keys.Order(StringComparer.Ordinal));
 
     [Theory]
     [MemberData(nameof(EveryCallTimesStatus))]
