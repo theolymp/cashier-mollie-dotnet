@@ -56,11 +56,34 @@ public sealed class DunningHoldTests : IDisposable
     {
         public Func<Subscription<string>, CancellationToken, bool> Answer { get; set; } = (_, _) => true;
         public List<long> Asked { get; } = [];
+        public HashSet<long> Held { get; } = [];
+        public SemaphoreSlim Lock { get; } = new(1, 1);
+        public int Released { get; private set; }
+        public Func<long, Task> OnRelease { get; set; } = _ => Task.CompletedTask;
 
-        public ValueTask<bool> IsHeldAsync(Subscription<string> subscription, CancellationToken ct = default)
+        public async ValueTask<IAsyncDisposable?> TryAcquireAsync(Subscription<string> subscription,
+            CancellationToken ct = default)
         {
             Asked.Add(subscription.Id);
-            return ValueTask.FromResult(Answer(subscription, ct));
+            bool held = Answer(subscription, ct);
+            await Lock.WaitAsync(ct);
+            if (held || Held.Contains(subscription.Id))
+            {
+                Lock.Release();
+                return null;
+            }
+
+            return new Lease(this, subscription.Id);
+        }
+
+        private sealed class Lease(Hold hold, long id) : IAsyncDisposable
+        {
+            public async ValueTask DisposeAsync()
+            {
+                hold.Released++;
+                hold.Lock.Release();
+                await hold.OnRelease(id);
+            }
         }
     }
 
@@ -214,6 +237,147 @@ public sealed class DunningHoldTests : IDisposable
         Assert.Empty(_mollie.ReceivedCalls());
         Assert.Null((await LoadAsync(first)).EndsAt);
         Assert.Null((await LoadAsync(second)).EndsAt);
+    }
+
+    /// <summary>What a consumer does to set a hold: same lock, then look whether it is too late.</summary>
+    private async Task<bool> SetHoldAsync(long id)
+    {
+        await _hold.Lock.WaitAsync();
+        try
+        {
+            if ((await LoadAsync(id)).EndsAt is not null)
+                return false;
+            _hold.Held.Add(id);
+            return true;
+        }
+        finally
+        {
+            _hold.Lock.Release();
+        }
+    }
+
+    private void WhenMollieCancels(Func<Task> answer) =>
+        _mollie.CancelSubscriptionAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => answer());
+
+    [Fact]
+    public async Task AHoldSetWhileCancelling_WaitsAndIsTooLate()
+    {
+        Build();
+        long id = await SeedAsync();
+        _hold.Answer = (_, _) => false;
+        Task<bool>? setting = null;
+        bool slippedIn = false;
+        WhenMollieCancels(() =>
+        {
+            setting = SetHoldAsync(id);
+            slippedIn = setting.IsCompleted;
+            return Task.CompletedTask;
+        });
+        DateTimeOffset? endsAtOnRelease = null;
+        int eventsOnRelease = -1;
+        _hold.OnRelease = async released =>
+        {
+            eventsOnRelease = _events.Count;
+            endsAtOnRelease = (await LoadAsync(released)).EndsAt;
+        };
+
+        Assert.Equal(1, await ProcessAsync());
+
+        Assert.False(slippedIn);
+        Assert.False(await setting!);
+        Assert.NotNull(endsAtOnRelease);
+        Assert.Equal(0, eventsOnRelease);
+    }
+
+    [Fact]
+    public async Task AHoldSetBefore_IsHonoured_AndTheLockIsFree()
+    {
+        Build();
+        long id = await SeedAsync();
+        _hold.Answer = (_, _) => false;
+        Assert.True(await SetHoldAsync(id));
+
+        Assert.Equal(0, await ProcessAsync());
+
+        Assert.Empty(_mollie.ReceivedCalls());
+        Assert.Equal(1, _hold.Lock.CurrentCount);
+    }
+
+    [Fact]
+    public async Task MollieRefuses_TheLeaseIsReleased()
+    {
+        Build();
+        long id = await SeedAsync();
+        _hold.Answer = (_, _) => false;
+        int heldDuringCall = -1;
+        WhenMollieCancels(() =>
+        {
+            heldDuringCall = _hold.Lock.CurrentCount;
+            throw new InvalidOperationException("mollie down");
+        });
+
+        Assert.Equal(0, await ProcessAsync());
+
+        Assert.Equal(0, heldDuringCall);
+        Assert.Equal(1, _hold.Released);
+        Assert.Null((await LoadAsync(id)).EndsAt);
+    }
+
+    [Fact]
+    public async Task CallerCancels_DuringTheMollieCall_TheLeaseIsReleased()
+    {
+        Build();
+        long id = await SeedAsync();
+        _hold.Answer = (_, _) => false;
+        using var cts = new CancellationTokenSource();
+        int heldDuringCall = -1;
+        WhenMollieCancels(() =>
+        {
+            heldDuringCall = _hold.Lock.CurrentCount;
+            cts.Cancel();
+            throw new OperationCanceledException(cts.Token);
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ProcessAsync(cts.Token));
+
+        Assert.Equal(0, heldDuringCall);
+        Assert.Equal(1, _hold.Released);
+        Assert.Null((await LoadAsync(id)).EndsAt);
+    }
+
+    [Fact]
+    public async Task CallerCancels_AfterMollieCancelled_TheEndDateIsStillSaved()
+    {
+        Build();
+        long id = await SeedAsync();
+        _hold.Answer = (_, _) => false;
+        using var cts = new CancellationTokenSource();
+        WhenMollieCancels(() =>
+        {
+            cts.Cancel();
+            return Task.CompletedTask;
+        });
+
+        await ProcessAsync(cts.Token);
+
+        Assert.NotNull((await LoadAsync(id)).EndsAt);
+        Assert.Equal(1, _hold.Released);
+    }
+
+    [Fact]
+    public async Task ReleaseThrows_ItIsLogged_AndTheEventsAreStillSent()
+    {
+        Build();
+        await SeedAsync();
+        _hold.Answer = (_, _) => false;
+        var thrown = new InvalidOperationException("unlock failed");
+        _hold.OnRelease = _ => throw thrown;
+
+        Assert.Equal(1, await ProcessAsync());
+
+        Assert.Contains(_log, l => l.Level == LogLevel.Error && ReferenceEquals(l.Error, thrown));
+        Assert.Equal(2, _events.Count);
     }
 
     [Fact]

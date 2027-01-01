@@ -10,9 +10,13 @@ Not yet run against Mollie's test mode with this Mollie.Api version.
 
 ### Added (hold on the cancellation for non-payment)
 - `IDunningHold<TKey>`, optional: register one to suspend the dunning job's cancellation of a single
-  subscription. It is asked right before the cancellation and before any call to Mollie; `true` or
-  an exception leaves the subscription as it is until a later pass. Without a registration nothing
-  changes. Reminders and `HasAccess` are unaffected. No migration. See "Dunning" in the README.
+  subscription. `TryAcquireAsync` is asked before any call to Mollie; `null` or an exception leaves
+  the subscription as it is until a later pass. Otherwise it returns a lease that is disposed once
+  `EndsAt` is saved, so that under a lock of yours a hold cannot be set in between. Without a
+  registration nothing changes. Reminders and `HasAccess` are unaffected. No migration. See
+  "Dunning" in the README for what your lock has to cover and what stays open.
+- Once Mollie has cancelled for non-payment, an abort of the job no longer stops `EndsAt` from
+  being saved.
 
 ### Changed (crash-safe refunds)
 - **Migration required:** new table `cashier_refund_requests`. Add a migration before you deploy;

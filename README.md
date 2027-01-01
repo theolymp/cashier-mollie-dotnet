@@ -572,25 +572,73 @@ CashierMollie supports two billing strategies via the `IBillingEngine<TKey>` str
   has no `PastDueSince` and no access until the job fills it in from its oldest outstanding
   payment, counting reminder days already passed as sent.
 - <a id="dunning-hold"></a>**Holding the cancellation.** To let a person check a case first,
-  register an `IDunningHold<TKey>`:
+  register an `IDunningHold<TKey>`. From `CancelAfterDays` on, the job asks it for each
+  subscription before cancelling. The answer is a lease: `null` means held, otherwise the
+  subscription is cancelled and the lease is disposed once `EndsAt` is saved (also when the
+  cancellation fails or is aborted).
+
+  For "the hold is set" to be true, **asking and setting must take the same lock**, one per
+  subscription and across all your processes. The lease is held across the calls to Mollie, so a
+  database lock keeps its connection busy for that long. Do not call `ProcessAsync` inside a
+  transaction of your own: the lease would be freed before `EndsAt` is committed. An example with a
+  PostgreSQL advisory lock, on your own `DbContext` (not the `CashierDbContext`); advisory lock keys
+  are shared by the whole database, so pick keys nothing else there uses:
 
   ```csharp
-  public sealed class ReviewHold(AppDbContext db) : IDunningHold<string>
+  public sealed class ReviewHold(IDbContextFactory<AppDbContext> factory) : IDunningHold<string>
   {
-      public async ValueTask<bool> IsHeldAsync(Subscription<string> subscription, CancellationToken ct = default)
-          => await db.DunningHolds.AnyAsync(h => h.SubscriptionId == subscription.Id, ct);
+      public async ValueTask<IAsyncDisposable?> TryAcquireAsync(
+          Subscription<string> subscription, CancellationToken ct = default)
+      {
+          var db = await factory.CreateDbContextAsync(ct);
+          try
+          {
+              await db.Database.BeginTransactionAsync(ct);
+              await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({subscription.Id})", ct);
+              if (!await db.DunningHolds.AnyAsync(h => h.SubscriptionId == subscription.Id, ct))
+                  return db; // disposing it ends the transaction and frees the lock
+          }
+          catch
+          {
+              await db.DisposeAsync();
+              throw;
+          }
+
+          await db.DisposeAsync();
+          return null;
+      }
   }
 
   services.AddScoped<IDunningHold<string>, ReviewHold>();
   ```
 
-  From `CancelAfterDays` on, the job asks it for each subscription right before cancelling. While it
-  answers `true`, Mollie is not called, `EndsAt` stays empty, no event is dispatched, and the next
-  pass asks again; once it answers `false`, that pass cancels. If it throws, the subscription is not
-  cancelled, the error is logged and the other subscriptions are processed. It holds only the
-  cancellation: reminders are unchanged, and `HasAccess` still ends after `GraceDays`. A
-  cancellation by your own code or by Mollie is not asked about, and with several holds registered
-  only the last one counts, as usual in the container.
+  ```csharp
+  // Setting a hold: same lock, then look whether it is too late.
+  // id: the subscription's id; db: your context; cashierDb: the CashierDbContext.
+  await using var tx = await db.Database.BeginTransactionAsync(ct);
+  await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({id})", ct);
+  var subscription = await cashierDb.Subscriptions.AsNoTracking().SingleAsync(s => s.Id == id, ct);
+  if (subscription.EndsAt is not null)
+      return false; // already cancelled: do not report the hold as set
+  db.DunningHolds.Add(new DunningHold { SubscriptionId = id });
+  await db.SaveChangesAsync(ct);
+  await tx.CommitAsync(ct);
+  return true;
+  ```
+
+  What stays open:
+  - Without a shared lock (a lease that does nothing), a hold set while a cancellation is running
+    is reported as set and the subscription is cancelled all the same.
+  - If a cancellation reached Mollie but was not recorded (the process died, the save failed, the
+    answer was lost), `EndsAt` is empty although Mollie no longer charges, and a hold set
+    afterwards does not undo that. Check the subscription at Mollie if that matters.
+  - It holds only the cancellation: reminders are unchanged, and `HasAccess` still ends after
+    `GraceDays`. A cancellation by your own code or by Mollie is not asked about.
+
+  While held, Mollie is not called, `EndsAt` stays empty, no event is dispatched, and the next pass
+  asks again. If `TryAcquireAsync` throws, the subscription is not cancelled, the error is logged
+  and the others are processed; if it never returns, the pass stops there, so bound your wait. With
+  several holds registered only the last one counts, as usual in the container.
 - **Termination for good cause.** `CancelImmediatelyWithRefundAsync(owner, name)` ends the
   subscription now, at Mollie too, and refunds the unused whole days of the paid cycle. An ordinary
   `CancelAsync` refunds nothing and runs to the end of the paid cycle.
