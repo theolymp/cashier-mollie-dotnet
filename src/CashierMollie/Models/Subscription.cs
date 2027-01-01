@@ -133,25 +133,40 @@ public class Subscription<TKey> : IHasTimestamps, IHasConcurrencyToken where TKe
     /// <summary>Order items associated with this subscription.</summary>
     public ICollection<OrderItem<TKey>> OrderItems { get; set; } = new List<OrderItem<TKey>>();
 
-    /// <summary>Returns true if the subscription is active and has not ended.</summary>
-    public bool IsActive() =>
-        Status == SubscriptionStatus.Active && !IsEnded();
+    /// <summary>Returns true if the subscription is active and has not ended, by the system clock.</summary>
+    public bool IsActive() => IsActive(DateTimeOffset.UtcNow);
+
+    /// <summary>Returns true if the subscription is active and has not ended at <paramref name="now"/>.</summary>
+    public bool IsActive(DateTimeOffset now) =>
+        Status == SubscriptionStatus.Active && !IsEnded(now);
 
     /// <summary>Returns true if the subscription has an end date set (i.e. has been cancelled).</summary>
     public bool IsCancelled() =>
         EndsAt.HasValue;
 
-    /// <summary>Returns true if the subscription is cancelled but the end date is still in the future.</summary>
-    public bool OnGracePeriod() =>
-        IsCancelled() && EndsAt > DateTimeOffset.UtcNow;
+    /// <summary>
+    /// Returns true if the subscription is cancelled but the end date is still in the future, by the
+    /// system clock.
+    /// </summary>
+    public bool OnGracePeriod() => OnGracePeriod(DateTimeOffset.UtcNow);
 
-    /// <summary>Returns true if the subscription is currently within its trial period.</summary>
-    public bool OnTrial() =>
-        TrialEndsAt.HasValue && TrialEndsAt > DateTimeOffset.UtcNow;
+    /// <summary>Returns true if the subscription is cancelled and ends after <paramref name="now"/>.</summary>
+    public bool OnGracePeriod(DateTimeOffset now) =>
+        IsCancelled() && EndsAt > now;
 
-    /// <summary>Returns true if the subscription's end date has passed.</summary>
-    public bool IsEnded() =>
-        EndsAt.HasValue && EndsAt <= DateTimeOffset.UtcNow;
+    /// <summary>Returns true if the subscription is currently within its trial period, by the system clock.</summary>
+    public bool OnTrial() => OnTrial(DateTimeOffset.UtcNow);
+
+    /// <summary>Returns true if the trial period ends after <paramref name="now"/>.</summary>
+    public bool OnTrial(DateTimeOffset now) =>
+        TrialEndsAt.HasValue && TrialEndsAt > now;
+
+    /// <summary>Returns true if the subscription's end date has passed, by the system clock.</summary>
+    public bool IsEnded() => IsEnded(DateTimeOffset.UtcNow);
+
+    /// <summary>Returns true if the subscription has ended at <paramref name="now"/>.</summary>
+    public bool IsEnded(DateTimeOffset now) =>
+        EndsAt.HasValue && EndsAt <= now;
 }
 
 /// <summary>

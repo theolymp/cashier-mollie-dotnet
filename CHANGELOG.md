@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Changed
+- The registered `TimeProvider` is now the clock of the whole lifecycle, not only of dunning:
+  billing cycles, trials, grace periods, every cancel, resume and upgrade path, webhook dates,
+  subscription sync and refund requests. With the default `TimeProvider.System` nothing changes. A
+  host that registers another `TimeProvider` for its own purposes now moves billing with it.
+- `CreatedAt` of payments, refund requests and outbox events the library writes comes from that
+  clock; the other row timestamps still come from the system clock.
+
+### Added
+- `Subscription.IsActive`, `OnGracePeriod`, `OnTrial` and `IsEnded` overloads that take the current
+  time. The parameterless ones still use the system clock.
+- A `RefundService` constructor that takes a `TimeProvider`.
+
 ## [0.6.0-beta.13] - 2027-01-01
 
 ### Breaking changes since 0.6.0-beta.12

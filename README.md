@@ -1597,13 +1597,19 @@ All settings are bound from the `CashierMollie` section in your configuration:
 | `RefundRecovery:CheckInterval` | `TimeSpan` | `"00:05:00"` | How often that job runs |
 | `PaymentMethodUpdateRedirectUrl` | `string` | `"/billing/payment-method-updated"` | Redirect URL after payment method update |
 
-The dunning clock is the registered `TimeProvider` (default `TimeProvider.System`). Register a
-`FakeTimeProvider` in tests to move through reminder and cancel days without backdating rows.
-Start it at the current time (`new FakeTimeProvider(DateTimeOffset.UtcNow)`, not its default in
-2000) and only move it forward: cycle starts, trials and the end date of a plain cancellation
-still come from the system clock, and `HasAccess` compares those with the dunning clock. Register
-the fake in the test host only; everything in that container that takes a `TimeProvider` follows it.
-That includes the event outbox of both engines (lease and retry delay of a recorded event).
+The clock of the library is the registered `TimeProvider` (default `TimeProvider.System`): billing
+cycles, trials, grace periods, cancellations, refund requests, the dunning schedule, `HasAccess`
+and the event outbox. Register a `FakeTimeProvider` in tests to move through them without
+backdating rows, and give the fake Mollie the same one
+(`services.AddFakeMollie(new FakeMollieClient { Time = clock })`), because dates Mollie reports are
+compared with it. Register the fake in the test host only; everything in that container that takes
+a `TimeProvider` follows it.
+
+Some things stay on the system clock: the `CreatedAt`/`UpdatedAt` row timestamps (except
+`CreatedAt` of payments, refund requests and recorded events, which the schedules read) and the age
+of a registration claim, which is measured against `UpdatedAt`. `Subscription.IsActive()`,
+`OnGracePeriod()`, `OnTrial()` and `IsEnded()` cannot see your container: without an argument they
+use the system clock, so pass `clock.GetUtcNow()` to them, or ask `ICashierService`.
 
 ## Roadmap
 

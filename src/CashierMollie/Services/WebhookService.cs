@@ -45,9 +45,8 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
     }
 
     /// <summary>
-    /// As the constructor without it, with the clock of the dunning schedule: when a subscription
-    /// becomes <c>past_due</c>, the reminder and cancel days, and the grace period of
-    /// <c>HasAccess</c>. Billing cycles still read the system clock.
+    /// As the constructor without it, with the clock of the subscription lifecycle and the
+    /// dunning schedule: billing cycles, trials, grace periods, cancellations and <c>HasAccess</c>.
     /// </summary>
     public WebhookService(
         CashierDbContext<TKey> db,
@@ -203,7 +202,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
         // Only on a change: a refund or chargeback on a paid payment leaves it "paid".
         if (statusChanged && molliePayment.Status == "paid")
         {
-            localPayment.PaidAt = DateTimeOffset.UtcNow;
+            localPayment.PaidAt = _time.GetUtcNow();
         }
         else if (NativeSubscriptions.IsFailedStatus(molliePayment.Status))
         {
@@ -236,10 +235,10 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             && subscription.Status == SubscriptionStatus.Pending)
         {
             subscription.Status = SubscriptionStatus.Active;
-            bool onTrial = subscription.TrialEndsAt > DateTimeOffset.UtcNow;
+            bool onTrial = subscription.TrialEndsAt > _time.GetUtcNow();
             if (!onTrial)
             {
-                subscription.CycleStartedAt = DateTimeOffset.UtcNow;
+                subscription.CycleStartedAt = _time.GetUtcNow();
                 subscription.CycleValueNet = localPayment.AmountNet;
             }
 
@@ -250,7 +249,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             // A new cycle Mollie charged on its own. The cycle starts on the day it was due
             // (Mollie creates the charge on its date), not on the day a late SEPA debit arrived.
             // Only a due date after the previous cycle start and not in the future is believed.
-            DateTimeOffset now = DateTimeOffset.UtcNow;
+            DateTimeOffset now = _time.GetUtcNow();
             DateTimeOffset? due = DueDate(molliePayment.CreatedAt);
             // A late report of an older cycle says nothing about the running one.
             if (!(due?.UtcDateTime.Date < subscription.CycleStartedAt?.UtcDateTime.Date))
@@ -284,7 +283,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             localPayment.AmountNet = null;
             localPayment.TaxRatePercent = null;
             subscription.Status = SubscriptionStatus.Cancelled;
-            subscription.EndsAt = DateTimeOffset.UtcNow;
+            subscription.EndsAt = _time.GetUtcNow();
         }
 
         // Cancelled while its checkout was open, and paid all the same: nothing starts.
@@ -513,6 +512,7 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
 
         var payment = new Payment<TKey>
         {
+            CreatedAt = _time.GetUtcNow(),
             OwnerId = subscription.OwnerId,
             SubscriptionId = subscription.Id,
             MolliePaymentId = molliePayment.Id,
@@ -599,9 +599,10 @@ public partial class WebhookService<TKey> : IWebhookService where TKey : IEquata
             return;
 
         var subscription = await _db.Subscriptions.FindAsync([payment.SubscriptionId.Value], ct);
-        var now = DateTimeOffset.UtcNow;
+        var now = _time.GetUtcNow();
+        // UpdatedAt is stamped by the system clock, so the age of the claim is measured on it too.
         bool staleClaim = subscription?.MollieSubscriptionId == NativeSubscriptions.RegisteringMarker
-            && subscription.UpdatedAt <= now - NativeSubscriptions.StaleClaim;
+            && subscription.UpdatedAt <= DateTimeOffset.UtcNow - NativeSubscriptions.StaleClaim;
         if (subscription == null
             || subscription.Status != SubscriptionStatus.Active
             || subscription.EndsAt.HasValue

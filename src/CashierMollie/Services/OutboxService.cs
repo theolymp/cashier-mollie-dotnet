@@ -133,6 +133,7 @@ public partial class OutboxService<TKey> where TKey : IEquatable<TKey>
             EventType = (type.IsGenericType ? type.GetGenericTypeDefinition() : type).FullName!,
             Payload = JsonSerializer.Serialize(@event, type, Json),
             DedupKey = dedupKey,
+            CreatedAt = _time.GetUtcNow(), // the purge compares it with this clock
             // Held by this call, which dispatches it right after saving; ProcessAsync takes it
             // only if this call never gets that far.
             LockedUntil = _time.GetUtcNow() + Lease,

@@ -43,9 +43,8 @@ public partial class DunningService<TKey> where TKey : IEquatable<TKey>
     }
 
     /// <summary>
-    /// As the constructor without it, with the clock of the dunning schedule: when a subscription
-    /// becomes <c>past_due</c>, the reminder and cancel days, and the grace period of
-    /// <c>HasAccess</c>. Billing cycles still read the system clock.
+    /// As the constructor without it, with the clock of the subscription lifecycle and the
+    /// dunning schedule: billing cycles, trials, grace periods, cancellations and <c>HasAccess</c>.
     /// </summary>
     public DunningService(CashierDbContext<TKey> db, IMollieClientService mollie,
         ICashierEventDispatcher eventDispatcher, IOptions<CashierMollieOptions> options,
@@ -269,7 +268,7 @@ public static class DunningPolicy
     /// True while the customer should have access: an active subscription, one cancelled but not
     /// yet ended, or a <c>past_due</c> one within <see cref="DunningOptions.GraceDays"/> of
     /// <see cref="Subscription{TKey}.PastDueSince"/>. A <c>past_due</c> row without that date has
-    /// no access (fail-closed). Use this instead of <see cref="Subscription{TKey}.IsActive"/> for
+    /// no access (fail-closed). Use this instead of <see cref="Subscription{TKey}.IsActive()"/> for
     /// access checks: <c>IsActive</c> is false from the first failed payment.
     /// </summary>
     public static bool HasAccess<TKey>(Subscription<TKey> subscription, DunningOptions options, DateTimeOffset now)

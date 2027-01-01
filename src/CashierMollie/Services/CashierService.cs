@@ -50,9 +50,8 @@ public class CashierService<TKey> : ICashierService<TKey> where TKey : IEquatabl
     }
 
     /// <summary>
-    /// As the constructor without it, with the clock of the dunning schedule: when a subscription
-    /// becomes <c>past_due</c>, the reminder and cancel days, and the grace period of
-    /// <c>HasAccess</c>. Billing cycles still read the system clock.
+    /// As the constructor without it, with the clock of the subscription lifecycle and the
+    /// dunning schedule: billing cycles, trials, grace periods, cancellations and <c>HasAccess</c>.
     /// </summary>
     public CashierService(
         CashierDbContext<TKey> db,
@@ -95,7 +94,7 @@ public class CashierService<TKey> : ICashierService<TKey> where TKey : IEquatabl
     {
         var sub = await GetSubscriptionOrThrow(owner, name, ct);
 
-        if (!sub.OnGracePeriod())
+        if (!sub.OnGracePeriod(_time.GetUtcNow()))
             throw new CashierException("Cannot resume a subscription that is not on a grace period.");
 
         await _engine.ResumeSubscriptionAsync(sub, ct);
@@ -149,21 +148,23 @@ public class CashierService<TKey> : ICashierService<TKey> where TKey : IEquatabl
     public async Task<bool> IsSubscribedAsync(IBillable<TKey> owner, string name, CancellationToken ct = default)
     {
         var sub = await GetSubscriptionAsync(owner, name, ct);
-        return sub?.IsActive() == true || sub?.OnGracePeriod() == true || (sub?.OnTrial() == true && sub.Status != SubscriptionStatus.Paused);
+        var now = _time.GetUtcNow();
+        return sub?.IsActive(now) == true || sub?.OnGracePeriod(now) == true
+            || (sub?.OnTrial(now) == true && sub.Status != SubscriptionStatus.Paused);
     }
 
     /// <inheritdoc />
     public async Task<bool> OnGracePeriodAsync(IBillable<TKey> owner, string name, CancellationToken ct = default)
     {
         var sub = await GetSubscriptionAsync(owner, name, ct);
-        return sub?.OnGracePeriod() == true;
+        return sub?.OnGracePeriod(_time.GetUtcNow()) == true;
     }
 
     /// <inheritdoc />
     public async Task<bool> OnTrialAsync(IBillable<TKey> owner, string name, CancellationToken ct = default)
     {
         var sub = await GetSubscriptionAsync(owner, name, ct);
-        return sub?.OnTrial() == true;
+        return sub?.OnTrial(_time.GetUtcNow()) == true;
     }
 
     /// <inheritdoc />
@@ -297,7 +298,7 @@ public class CashierService<TKey> : ICashierService<TKey> where TKey : IEquatabl
         if (sub.Status is SubscriptionStatus.PastDue or SubscriptionStatus.Paused or SubscriptionStatus.Pending
             && !sub.EndsAt.HasValue)
             return sub;
-        if (!sub.IsActive() && !sub.OnGracePeriod())
+        if (!sub.IsActive(_time.GetUtcNow()) && !sub.OnGracePeriod(_time.GetUtcNow()))
             throw new CashierException($"Subscription '{name}' is not active.");
         return sub;
     }
@@ -305,7 +306,7 @@ public class CashierService<TKey> : ICashierService<TKey> where TKey : IEquatabl
     private async Task<Subscription<TKey>> GetActiveSubscriptionOrThrow(IBillable<TKey> owner, string name, CancellationToken ct)
     {
         var sub = await GetSubscriptionOrThrow(owner, name, ct);
-        if (!sub.IsActive() && !sub.OnGracePeriod())
+        if (!sub.IsActive(_time.GetUtcNow()) && !sub.OnGracePeriod(_time.GetUtcNow()))
             throw new CashierException($"Subscription '{name}' is not active.");
         return sub;
     }

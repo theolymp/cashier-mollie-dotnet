@@ -72,7 +72,7 @@ public sealed class DunningClockTests : IDisposable
         var sub = new Subscription<string>
         {
             OwnerId = "u1", Name = "default", Plan = "pro", MollieCustomerId = customer.Id,
-            Status = SubscriptionStatus.Active, CycleStartedAt = DateTimeOffset.UtcNow.AddDays(-30),
+            Status = SubscriptionStatus.Active, CycleStartedAt = Now.AddDays(-30),
         };
         db.Subscriptions.Add(sub);
         await db.SaveChangesAsync();
@@ -85,7 +85,7 @@ public sealed class DunningClockTests : IDisposable
         db.OrderItems.Add(new OrderItem<string>
         {
             SubscriptionId = sub.Id, OwnerId = "u1", Description = "Pro plan", Currency = "EUR",
-            UnitPrice = 29m, Quantity = 1, ProcessAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+            UnitPrice = 29m, Quantity = 1, ProcessAt = Now.AddMinutes(-1),
         });
         await db.SaveChangesAsync();
         return sub.Id;

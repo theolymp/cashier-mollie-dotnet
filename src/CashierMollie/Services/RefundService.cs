@@ -31,6 +31,7 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
     private readonly ICashierEventDispatcher _dispatcher;
     private readonly CashierMollieOptions _options;
     private readonly ILogger<RefundService<TKey>> _logger;
+    private readonly TimeProvider _time = TimeProvider.System;
 
     /// <summary>Creates a new RefundService.</summary>
     public RefundService(CashierDbContext<TKey> db, IMollieClientService mollieClient,
@@ -42,6 +43,19 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
         _dispatcher = dispatcher;
         _options = options.Value;
         _logger = logger;
+    }
+
+    /// <summary>
+    /// As the constructor without it, with the clock of refund requests: when one was stored, sent,
+    /// reported and discarded, and how old it is before it is sent again or given up.
+    /// </summary>
+    public RefundService(CashierDbContext<TKey> db, IMollieClientService mollieClient,
+        ICashierEventDispatcher dispatcher, IOptions<CashierMollieOptions> options,
+        ILogger<RefundService<TKey>> logger, TimeProvider time)
+        : this(db, mollieClient, dispatcher, options, logger)
+    {
+        ArgumentNullException.ThrowIfNull(time);
+        _time = time;
     }
 
     /// <inheritdoc />
@@ -106,7 +120,7 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
     public async Task<int> ResumePendingAsync(CancellationToken ct = default)
     {
         RefuseTransaction();
-        var now = DateTimeOffset.UtcNow;
+        var now = _time.GetUtcNow();
         // Compared here, not in the query: SQLite cannot compare DateTimeOffset.
         var open = await _db.RefundRequests.Where(r => r.MollieRefundId == null && r.DiscardedAt == null)
             .ToListAsync(ct);
@@ -140,7 +154,7 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
             }
         }
 
-        var outbox = new OutboxService<TKey>(_db, _dispatcher, _options.Outbox, _logger, TimeProvider.System);
+        var outbox = new OutboxService<TKey>(_db, _dispatcher, _options.Outbox, _logger, _time);
         await RefundRequests.SyncStatusesAsync(_db, _mollieClient, outbox, _logger, paymentId: null, ct);
         return completed;
     }
@@ -183,7 +197,7 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
 
             await _db.Entry(row).ReloadAsync(ct);
             row.AmountRefunded = Math.Max(0m, row.AmountRefunded - request.Amount);
-            request.DiscardedAt = DateTimeOffset.UtcNow;
+            request.DiscardedAt = _time.GetUtcNow();
             try
             {
                 await _db.SaveChangesAsync(ct);
@@ -267,7 +281,7 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
                 throw new CashierException(
                     $"Refund amount {amount} exceeds maximum refundable amount {row.Amount - row.AmountRefunded}.");
 
-            var request = RefundRequests.Add(_db, row, idempotencyKey, amount, description);
+            var request = RefundRequests.Add(_db, row, idempotencyKey, amount, description, _time.GetUtcNow());
             try
             {
                 await _db.SaveChangesAsync(ct);
@@ -306,7 +320,7 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
 
         // Just stored and never sent: nothing can be at Mollie, send it. An older one is looked up
         // first, as a person may have refunded it by hand meanwhile.
-        if (request.SentAt is null && DateTimeOffset.UtcNow - request.CreatedAt < SendWithin)
+        if (request.SentAt is null && _time.GetUtcNow() - request.CreatedAt < SendWithin)
             return await SendAsync(request, payment, inJob, ct);
 
         List<RefundResponse> listed;
@@ -326,7 +340,7 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
         if (listed.FirstOrDefault(r => RefundRequests.Reference(r) == request.Reference) is { } found)
             return await RecordAsync(request, payment, found);
 
-        var now = DateTimeOffset.UtcNow;
+        var now = _time.GetUtcNow();
         if (now - request.SentAt < ResendAfter)
             throw Pending(request, "The refund may still be in progress");
 
@@ -361,7 +375,7 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
         bool inJob, CancellationToken ct)
     {
         // Claimed before the call: of two instances only one saves, and only that one sends.
-        var claimedAt = DateTimeOffset.UtcNow;
+        var claimedAt = _time.GetUtcNow();
         request.SentAt = claimedAt;
         try
         {
@@ -374,7 +388,7 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
         }
 
         // Last thing before the call: whoever was held up since the claim must not send.
-        if (ct.IsCancellationRequested || DateTimeOffset.UtcNow - claimedAt >= SendWithin)
+        if (ct.IsCancellationRequested || _time.GetUtcNow() - claimedAt >= SendWithin)
         {
             await ReleaseClaimAsync(request);
             ct.ThrowIfCancellationRequested();
@@ -444,7 +458,7 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
     {
         try
         {
-            var outbox = new OutboxService<TKey>(_db, _dispatcher, _options.Outbox, _logger, TimeProvider.System);
+            var outbox = new OutboxService<TKey>(_db, _dispatcher, _options.Outbox, _logger, _time);
             for (int attempt = 1; ; attempt++)
             {
                 await _db.Entry(payment).ReloadAsync(CancellationToken.None);
@@ -520,7 +534,7 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
 
             // Through the outbox, so a throwing handler does not make the call throw (a caller
             // would take the refund for failed and pay it a second time).
-            var outbox = new OutboxService<TKey>(_db, _dispatcher, _options.Outbox, _logger, TimeProvider.System);
+            var outbox = new OutboxService<TKey>(_db, _dispatcher, _options.Outbox, _logger, _time);
             if (notPaid)
             {
                 await outbox.RecordAsync(new RefundFailed<TKey>(payment, request.IdempotencyKey, request.Amount,
@@ -599,8 +613,8 @@ public partial class RefundService<TKey> : IRefundService<TKey> where TKey : IEq
         LogUnresolved(request.IdempotencyKey, request.PaymentId, reason);
         try
         {
-            request.ReportedAt = DateTimeOffset.UtcNow;
-            var outbox = new OutboxService<TKey>(_db, _dispatcher, _options.Outbox, _logger, TimeProvider.System);
+            request.ReportedAt = _time.GetUtcNow();
+            var outbox = new OutboxService<TKey>(_db, _dispatcher, _options.Outbox, _logger, _time);
             await outbox.RecordAsync(new RefundUnresolved<TKey>(request.PaymentId, request.IdempotencyKey,
                     request.Reference, request.Amount, request.Currency, reason, request.OwnerId),
                 $"RefundUnresolved:{request.Reference}", ct, withStateSave: true);
@@ -670,7 +684,7 @@ internal static class RefundRequests
 
     /// <summary>Adds a request and books its amount on the payment; the caller saves.</summary>
     public static RefundRequest<TKey> Add<TKey>(CashierDbContext<TKey> db, Payment<TKey> payment, string key,
-        decimal amount, string? description) where TKey : IEquatable<TKey>
+        decimal amount, string? description, DateTimeOffset now) where TKey : IEquatable<TKey>
     {
         var request = new RefundRequest<TKey>
         {
@@ -682,6 +696,7 @@ internal static class RefundRequests
             Amount = amount,
             Currency = payment.Currency,
             Description = description,
+            CreatedAt = now,
         };
         db.RefundRequests.Add(request);
         payment.AmountRefunded += amount;
