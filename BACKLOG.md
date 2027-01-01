@@ -1149,3 +1149,16 @@ Green means the internal logic holds and translates to SQL. It does not mean the
   SQLite (against a real file-less database) remain as they were.
 - Test counts are deliberately not recorded here or in the contributor docs: a number in a
   document goes stale silently, usually within a day. Run the suite.
+
+## One unexplained test failure: `OptionsSurfaceTests.EverySettableOption_IsReadSomewhere` (2027-01-01)
+
+Failed once, locally on net11.0, in `dotnet test --no-build -c Release` right after a build (both
+target frameworks in parallel, checkout on a 9p mount). The run reported `Failed: 1, Passed: 897,
+Skipped: 31`; the assertion message was filtered out of the output and is lost, so which option or
+which assert is not known. `src/` did not change between that run and the next, which passed.
+
+Not reproduced: 41 further full runs without a rebuild, and four parallel readers that hashed every
+`src/**/*.cs` about 470 times each (no difference, no walk error). No cause is proven, so nothing
+was changed. If it happens again, keep the whole message before running anything else
+(`dotnet test --logger "trx"`).
+
