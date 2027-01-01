@@ -148,25 +148,26 @@ public partial class DunningService<TKey> where TKey : IEquatable<TKey>
     private async Task<bool> CancelForNonPaymentAsync(Subscription<TKey> subscription, decimal total,
         DateTimeOffset now, CancellationToken ct)
     {
-        if (await IsHeldAsync(subscription, ct))
-            return false;
-
-        // Mollie first, and nothing local before it: if the call fails or the process dies, the
-        // row is unchanged and the next pass tries again. Mollie's state is checked first, so a
-        // pass after a cancellation that went through but was never saved does not cancel twice.
-        if (!string.IsNullOrEmpty(subscription.MollieCustomerId) && NativeSubscriptions.IsRegistered(subscription))
+        // The lease covers everything up to the saved EndsAt, so a hold cannot be set in between.
+        // Events are dispatched without it.
+        if (_hold is null)
         {
-            var atMollie = await _mollie.GetSubscriptionAsync(subscription.MollieCustomerId,
-                subscription.MollieSubscriptionId!, ct);
-            if (!string.Equals(atMollie.Status, "canceled", StringComparison.OrdinalIgnoreCase))
-                await _mollie.CancelSubscriptionAsync(subscription.MollieCustomerId, subscription.MollieSubscriptionId!, ct);
+            await CancelAsync(subscription, now, ct);
         }
-
-        // As a cancellation of a past_due subscription does: it ends now and stays past_due, so
-        // the debt is still payable. The save is the claim: a second instance gets a concurrency
-        // conflict here and dispatches nothing.
-        subscription.EndsAt = now;
-        await _db.SaveChangesAsync(ct);
+        else
+        {
+            var lease = await TryAcquireLeaseAsync(subscription, ct);
+            if (lease is null)
+                return false;
+            try
+            {
+                await CancelAsync(subscription, now, ct);
+            }
+            finally
+            {
+                await ReleaseAsync(lease, subscription.Id);
+            }
+        }
 
         await DispatchAsync(new SubscriptionCancelled<TKey>(subscription, subscription.OwnerId), subscription.Id, ct);
         await DispatchAsync(new SubscriptionCancelledForNonPayment<TKey>(subscription, total, subscription.OwnerId),
@@ -174,14 +175,35 @@ public partial class DunningService<TKey> where TKey : IEquatable<TKey>
         return true;
     }
 
-    private async Task<bool> IsHeldAsync(Subscription<TKey> subscription, CancellationToken ct)
+    private async Task CancelAsync(Subscription<TKey> subscription, DateTimeOffset now, CancellationToken ct)
     {
-        if (_hold is null)
-            return false;
+        // Mollie first, and nothing local before it: if the call fails or the process dies, the
+        // row is unchanged and the next pass tries again. Mollie's state is checked first, so a
+        // pass after a cancellation that went through but was never saved does not cancel twice.
+        bool atMollieToo = !string.IsNullOrEmpty(subscription.MollieCustomerId)
+            && NativeSubscriptions.IsRegistered(subscription);
+        if (atMollieToo)
+        {
+            var atMollie = await _mollie.GetSubscriptionAsync(subscription.MollieCustomerId!,
+                subscription.MollieSubscriptionId!, ct);
+            if (!string.Equals(atMollie.Status, "canceled", StringComparison.OrdinalIgnoreCase))
+                await _mollie.CancelSubscriptionAsync(subscription.MollieCustomerId!, subscription.MollieSubscriptionId!, ct);
+        }
 
+        // As a cancellation of a past_due subscription does: it ends now and stays past_due, so
+        // the debt is still payable. The save is the claim: a second instance gets a concurrency
+        // conflict here and dispatches nothing. Once Mollie has cancelled, an abort of the caller
+        // no longer stops it from being recorded.
+        subscription.EndsAt = now;
+        await _db.SaveChangesAsync(atMollieToo ? CancellationToken.None : ct);
+    }
+
+    /// <summary>The hold's lease, or null when the subscription must not be cancelled now.</summary>
+    private async Task<IAsyncDisposable?> TryAcquireLeaseAsync(Subscription<TKey> subscription, CancellationToken ct)
+    {
         try
         {
-            return await _hold.IsHeldAsync(subscription, ct);
+            return await _hold!.TryAcquireAsync(subscription, ct);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -189,7 +211,21 @@ public partial class DunningService<TKey> where TKey : IEquatable<TKey>
             // although ct is not cancelled), which must not end the pass for the others.
             LogHoldFailed(subscription.Id, ex);
             _db.Entry(subscription).State = EntityState.Detached;
-            return true;
+            return null;
+        }
+    }
+
+    private async Task ReleaseAsync(IAsyncDisposable lease, long subscriptionId)
+    {
+        try
+        {
+            await lease.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            // Must not hide the failure of the cancellation, nor drop the events of one that is
+            // already saved.
+            LogReleaseFailed(subscriptionId, ex);
         }
     }
 
@@ -216,6 +252,10 @@ public partial class DunningService<TKey> where TKey : IEquatable<TKey>
     [LoggerMessage(Level = LogLevel.Error,
         Message = "Dunning hold failed for subscription {SubscriptionId}; it is not cancelled on this pass")]
     private partial void LogHoldFailed(long subscriptionId, Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Releasing the dunning hold's lease for subscription {SubscriptionId} failed")]
+    private partial void LogReleaseFailed(long subscriptionId, Exception ex);
 
     [LoggerMessage(Level = LogLevel.Error,
         Message = "Dunning event for subscription {SubscriptionId} was recorded but its dispatch failed")]
