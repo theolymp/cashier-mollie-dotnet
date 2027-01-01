@@ -26,7 +26,9 @@ namespace CashierMollie.Interfaces;
 /// The library disposes the lease right after it saved <see cref="Subscription{TKey}.EndsAt"/>,
 /// before it dispatches events, and also when the cancellation fails or is aborted. Do not put the
 /// lock in a transaction of the <c>CashierDbContext</c> the job uses: freeing it would roll back
-/// that save.
+/// that save. Nor call <c>DunningService.ProcessAsync</c> inside a transaction of your own: the
+/// lease would be freed before <c>EndsAt</c> is committed. The lease is held across the calls to
+/// Mollie, so a database lock keeps its connection busy for that long.
 /// </para>
 /// <para>
 /// Still open with a lock: if a cancellation reached Mollie but was not recorded (the process died,

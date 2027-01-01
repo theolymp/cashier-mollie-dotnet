@@ -578,8 +578,11 @@ CashierMollie supports two billing strategies via the `IBillingEngine<TKey>` str
   cancellation fails or is aborted).
 
   For "the hold is set" to be true, **asking and setting must take the same lock**, one per
-  subscription and across all your processes. An example with a PostgreSQL advisory lock, on your
-  own `DbContext` (not the `CashierDbContext`):
+  subscription and across all your processes. The lease is held across the calls to Mollie, so a
+  database lock keeps its connection busy for that long. Do not call `ProcessAsync` inside a
+  transaction of your own: the lease would be freed before `EndsAt` is committed. An example with a
+  PostgreSQL advisory lock, on your own `DbContext` (not the `CashierDbContext`); advisory lock keys
+  are shared by the whole database, so pick keys nothing else there uses:
 
   ```csharp
   public sealed class ReviewHold(IDbContextFactory<AppDbContext> factory) : IDunningHold<string>
@@ -611,6 +614,7 @@ CashierMollie supports two billing strategies via the `IBillingEngine<TKey>` str
 
   ```csharp
   // Setting a hold: same lock, then look whether it is too late.
+  // id: the subscription's id; db: your context; cashierDb: the CashierDbContext.
   await using var tx = await db.Database.BeginTransactionAsync(ct);
   await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({id})", ct);
   var subscription = await cashierDb.Subscriptions.AsNoTracking().SingleAsync(s => s.Id == id, ct);
