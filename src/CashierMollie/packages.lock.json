@@ -23,9 +23,9 @@
       },
       "Mollie.Api": {
         "type": "Direct",
-        "requested": "[5.1.1, )",
-        "resolved": "5.1.1",
-        "contentHash": "nryFDUyrQT+q787eNvffPT9f+wWPQzteaiZp1NhEHQHyzxqBpJtgrmXlYueH1cNCx/37dcxoZLQbIlIuwYjAqA==",
+        "requested": "[5.2.0, )",
+        "resolved": "5.2.0",
+        "contentHash": "m3ou4Fbj6QJ1+Oj3MdNsru9RkriWu7h+XVktTlfwvW1mTFRa0vvmH0Cw7AkQpJLo6Buvcy7Ucr7vclLSTv3YLg==",
         "dependencies": {
           "Polly.Core": "8.4.2"
         }
@@ -68,9 +68,9 @@
       },
       "Mollie.Api": {
         "type": "Direct",
-        "requested": "[5.1.1, )",
-        "resolved": "5.1.1",
-        "contentHash": "nryFDUyrQT+q787eNvffPT9f+wWPQzteaiZp1NhEHQHyzxqBpJtgrmXlYueH1cNCx/37dcxoZLQbIlIuwYjAqA==",
+        "requested": "[5.2.0, )",
+        "resolved": "5.2.0",
+        "contentHash": "m3ou4Fbj6QJ1+Oj3MdNsru9RkriWu7h+XVktTlfwvW1mTFRa0vvmH0Cw7AkQpJLo6Buvcy7Ucr7vclLSTv3YLg==",
         "dependencies": {
           "Polly.Core": "8.4.2"
         }
